@@ -3,6 +3,10 @@
 What changed for people who use Redbean, newest first. Each release has one section, `## <version> (<date>)`;
 its text becomes the release notes.
 
+## 0.1.1 (2026-12-12)
+
+- Changes you make on the unit are kept when you close Redbean, even if you close it right after turning a knob. The unit stores its current sound only after about 7 seconds without changes, so until now the last tweaks before closing could be lost, and the knobs came back as the preset had them. Redbean now has it store them as it closes, in the standalone app and in your DAW alike.
+
 ## 0.1.0 (2026-12-12)
 
 - The standalone app on Windows can now use ASIO: choose it under *Options → Audio/MIDI Settings* for your audio interface's own driver and the lowest latency. It lists the ASIO drivers installed on your system, such as your interface maker's or ASIO4ALL.
