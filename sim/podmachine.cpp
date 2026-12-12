@@ -165,6 +165,29 @@ void PodMachine::dspFrameByte(const uint8_t _b)
 	if (_b == 0xF7 && m_dspFrameLen == m_dspFrame.size() && m_dspFrame[1] == 0x74 && onTone) onTone(m_dspFrame.data() + 2);
 }
 
+bool PodMachine::saveEdits(const double _maxSeconds)
+{
+	// DM 0xC28F counts audio blocks since the last parameter change; the write starts when it reaches 0x4000 and the
+	// count goes on past it (after boot it holds 0x10001E84: nothing to write). Moved up to just short of 0x4000 while it
+	// is below, the write starts on the next block. The unit runs at least kSettle first so MIDI still queued for it
+	// (a knob that just moved) gets there.
+	static constexpr uint32_t kStill = 0xC28F, kWriteAt = 0x4000;
+	static constexpr uint64_t kSettle = static_cast<uint64_t>(0.1 * kRate), kQuiet = static_cast<uint64_t>(0.05 * kRate);
+	const uint64_t start = m_frames, end = start + static_cast<uint64_t>(_maxSeconds * kRate);
+	uint32_t serial = flashSerial();
+	uint64_t lastWrite = start;
+	float l, r;
+	while (m_frames < end && m_dsp.fault.empty())
+	{
+		if (m_dsp.cpu.dm_peek(kStill) < kWriteAt - 1) m_dsp.cpu.dm_poke(kStill, kWriteAt - 1);
+		frame(0.0f, 0.0f, l, r);
+		if (flashSerial() != serial) { serial = flashSerial(); lastWrite = m_frames; }
+		const bool written = m_dsp.cpu.dm_peek(kStill) >= kWriteAt;
+		if (written && m_midiQ.empty() && m_frames - start >= kSettle && m_frames - lastWrite >= kQuiet) return true;
+	}
+	return false;
+}
+
 int PodMachine::param(const int _cc)
 {
 	if (_cc < 0 || _cc > 127) return -1;

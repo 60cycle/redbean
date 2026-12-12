@@ -261,9 +261,14 @@ public:
 	{
 		stopTimer();
 		if (m_bootThread.joinable()) m_bootThread.join();
-		// the audio has stopped: keep what the unit wrote, even in the middle of a save (the firmware recovers from that
-		// as from a power cut: it starts from the preset bank whose last write completed)
-		if (m_machine != nullptr && m_flashPending) handOverFlash();
+		// the audio has stopped: the unit writes the edits it still holds (the knobs just turned, which it would otherwise
+		// keep only after 6.7 s of quiet), so the next start has them. Then keep what it wrote, even in the middle of a save
+		// (the firmware recovers from that as from a power cut: it starts from the preset bank whose last write completed)
+		if (m_machine != nullptr)
+		{
+			m_machine->saveEdits();
+			if (m_flashPending || m_machine->flashSerial() != m_flashSerialSeen) handOverFlash();
+		}
 		storeFlash();
 		delete m_ready.exchange(nullptr);
 		delete m_retired.exchange(nullptr);

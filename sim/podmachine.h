@@ -86,6 +86,11 @@ public:
 	// a count that bumps whenever it changes: keep the image to start from next time
 	const std::vector<uint8_t>& flash() const { return m_dsp.flash; }
 	uint32_t flashSerial() const { return m_dsp.flashSerial(); }
+	// The firmware writes the edit buffer to the flash only once it has been left alone for 6.7 s (re/NOTES.md, "Flash
+	// writes"): edits made just before the unit stops would be lost. saveEdits runs the unit on, silent, and skips that
+	// wait, until any edit it holds is in the flash. For a unit about to stop; false if it did not finish in _maxSeconds
+	// of its own time.
+	bool saveEdits(double _maxSeconds = 1.0);
 
 	uint64_t frames() const { return m_frames; }
 	mcs51::Cpu* mcu() { return m_mcu.get(); }	// debugging
