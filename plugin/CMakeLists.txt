@@ -20,7 +20,7 @@ set(JUCE_DIR ${JUCE_DEFAULT} CACHE PATH "JUCE 8.0.15 checkout, with plugin/patch
 add_subdirectory(${JUCE_DIR} JUCE EXCLUDE_FROM_ALL)
 
 juce_add_plugin(Redbean
-	COMPANY_NAME "patrickiel"
+	COMPANY_NAME "60cycle"
 	PLUGIN_MANUFACTURER_CODE Fw4x
 	PLUGIN_CODE Rdbn
 	PRODUCT_NAME "Redbean"
