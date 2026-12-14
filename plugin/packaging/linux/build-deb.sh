@@ -47,7 +47,7 @@ Recommends: libcurl4 | libcurl4t64 | libcurl3-gnutls
 Suggests: pipewire-jack | libjack-jackd2-0 | libjack0
 Section: sound
 Priority: optional
-Homepage: https://github.com/patrickiel/redbean
+Homepage: https://github.com/60cycle/redbean
 Description: runs the PODxt's own firmware as a VST3 plugin and standalone app
  Redbean emulates the PODxt guitar amp modeler's 8051 host and SHARC DSP and
  runs the unit's own firmware, so the sound is the unit's. It contains no
