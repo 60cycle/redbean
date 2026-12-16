@@ -35,6 +35,10 @@ juce_add_plugin(Redbean
 	NEEDS_WEB_BROWSER TRUE
 	NEEDS_WEBVIEW2 TRUE
 	NEEDS_CURL TRUE    # the update check on Linux; loaded only when used, see below
+	# without NSMicrophoneUsageDescription in the app's Info.plist, macOS gives the standalone app silence on every
+	# input, audio interfaces included, and never asks the user (#3). The AU and VST3 get their input from the host
+	MICROPHONE_PERMISSION_ENABLED TRUE
+	MICROPHONE_PERMISSION_TEXT "Redbean uses your audio interface's input to play your guitar through the unit."
 	VST3_CATEGORIES Fx Distortion)
 
 set(SIM ${CMAKE_CURRENT_SOURCE_DIR}/../sim)
