@@ -844,8 +844,8 @@ public:
 	}
 
 private:
-	static constexpr const char* kApi = "https://api.github.com/repos/patrickiel/redbean/releases/latest";
-	static constexpr const char* kReleases = "https://github.com/patrickiel/redbean/releases/";	// the only pages it opens
+	static constexpr const char* kApi = "https://api.github.com/repos/60cycle/redbean/releases/latest";
+	static constexpr const char* kReleases = "https://github.com/60cycle/redbean/releases/";	// the only pages it opens
 	static constexpr juce::int64 kInterval = 24 * 60 * 60 * 1000;
 
 	static juce::File file() { return firmware::storedImage().getSiblingFile("update.json"); }

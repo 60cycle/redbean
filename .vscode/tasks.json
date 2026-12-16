@@ -4,14 +4,14 @@
     {
       "label": "$(github) Repo",
       "type": "shell",
-      "command": "xdg-open 'https://github.com/patrickiel/redbean'",
+      "command": "xdg-open 'https://github.com/60cycle/redbean'",
       "problemMatcher": [],
       "icon": { "id": "github", "color": "terminal.ansiWhite" }
     },
     {
       "label": "$(play-circle) Actions",
       "type": "shell",
-      "command": "xdg-open 'https://github.com/patrickiel/redbean/actions'",
+      "command": "xdg-open 'https://github.com/60cycle/redbean/actions'",
       "problemMatcher": [],
       "icon": { "id": "play-circle", "color": "terminal.ansiWhite" }
     }

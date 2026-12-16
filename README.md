@@ -31,7 +31,7 @@ Use this file as it is: don't unpack or rename it. Use firmware 3.01 only; older
 
 ## Using it
 
-1. **Install.** Download the installer for your system from the [latest release](https://github.com/patrickiel/redbean/releases/latest). It installs the plugin where every host looks for it, and the standalone app:
+1. **Install.** Download the installer for your system from the [latest release](https://github.com/60cycle/redbean/releases/latest). It installs the plugin where every host looks for it, and the standalone app:
 
    | System | Installer | Installs |
    |---|---|---|
