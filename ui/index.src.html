@@ -162,6 +162,25 @@ function text(str, x, y, size, attrs = {}, parent = controls) {
 // the stage units per screen pixel, for drags
 function unitsPerPx() { const f = $("#face"); return Math.max(670 / f.clientWidth, 441 / f.clientHeight); }
 function focusable(g, role, label) { g.setAttribute("tabindex", "0"); g.setAttribute("role", role); g.setAttribute("aria-label", label); }
+// The scroll wheel as notches, plus for up, alike on every system. A mouse wheel sends an event a notch, mostly
+// WHEEL_PX or more: each such event is a notch. A trackpad or a Magic Mouse sends a stream of small ones, then momentum, and some
+// with no delta at all: small ones add up, a notch per WHEEL_PX, but the first of a fresh gesture is a notch at once, so a
+// slow, small mouse notch still counts. macOS sends Shift+wheel as horizontal scrolling, so the larger axis counts; up is
+// the finger's and the wheel's way, also with natural scrolling (which WebKit tells: webkitDirectionInvertedFromDevice).
+const WHEEL_PX = 40;
+function wheelNotches() {
+  let acc = 0, last = -Infinity;
+  return (ev) => {
+    ev.preventDefault();
+    const d = Math.abs(ev.deltaY) >= Math.abs(ev.deltaX) ? ev.deltaY : ev.deltaX;
+    const up = (ev.webkitDirectionInvertedFromDevice ? d : -d) * ([1, 16, 400][ev.deltaMode] ?? 1);	// px, lines, pages
+    const fresh = ev.timeStamp - last > 200; last = ev.timeStamp;
+    if (!up) return 0;
+    if (fresh || Math.abs(up) >= WHEEL_PX) { acc = 0; return Math.sign(up); }
+    if (Math.sign(up) !== Math.sign(acc)) acc = 0;		// turned back: at once
+    acc += up; const n = Math.trunc(acc / WHEEL_PX); acc -= n * WHEEL_PX; return n;
+  };
+}
 
 // The body outline by arc length, computed here once rather than asked of the browser: getPointAtLength() walks the
 // path on every call and the nearest-point searches below make thousands. The outline is a move and cubic Beziers
@@ -265,7 +284,8 @@ function buildKnobs() {
     const end = (ev) => { if (g.hasPointerCapture(ev.pointerId)) { g.releasePointerCapture(ev.pointerId); bridge.send("gesture", { id: k.id, begin: false }); } };
     g.addEventListener("pointerup", end); g.addEventListener("pointercancel", end);
     g.addEventListener("dblclick", () => setKnob(k.id, 64, true));
-    g.addEventListener("wheel", (ev) => { ev.preventDefault(); setKnob(k.id, S.knobs[k.id] + (ev.deltaY < 0 ? 1 : -1) * (ev.shiftKey ? 1 : 4), true); }, { passive: false });
+    const notches = wheelNotches();
+    g.addEventListener("wheel", (ev) => { const n = notches(ev); if (n) setKnob(k.id, S.knobs[k.id] + n * (ev.shiftKey ? 1 : 4), true); }, { passive: false });
     g.addEventListener("keydown", (ev) => {
       const d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 }[ev.key];
       if (d) { ev.preventDefault(); setKnob(k.id, S.knobs[k.id] + d, true); }
@@ -309,7 +329,8 @@ function buildEncoders() {
     });
     const end = (ev) => { if (g.hasPointerCapture(ev.pointerId)) g.releasePointerCapture(ev.pointerId); };
     g.addEventListener("pointerup", end); g.addEventListener("pointercancel", end);
-    g.addEventListener("wheel", (ev) => { ev.preventDefault(); turn(ev.deltaY < 0 ? 1 : -1); }, { passive: false });
+    const notches = wheelNotches();
+    g.addEventListener("wheel", (ev) => turn(notches(ev)), { passive: false });
     g.addEventListener("keydown", (ev) => {
       const d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[ev.key];
       if (d) { ev.preventDefault(); turn(d); }
