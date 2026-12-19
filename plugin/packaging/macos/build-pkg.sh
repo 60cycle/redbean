@@ -12,7 +12,7 @@ src=${1:?usage: build-pkg.sh <folder> <version> <out.pkg>}
 version=${2:?usage: build-pkg.sh <folder> <version> <out.pkg>}
 out=${3:?usage: build-pkg.sh <folder> <version> <out.pkg>}
 here=$(cd "$(dirname "$0")" && pwd)
-id=io.github.patrickiel.redbean
+id=io.github.60cycle.redbean
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

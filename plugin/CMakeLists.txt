@@ -20,11 +20,11 @@ set(JUCE_DIR ${JUCE_DEFAULT} CACHE PATH "JUCE 8.0.15 checkout, with plugin/patch
 add_subdirectory(${JUCE_DIR} JUCE EXCLUDE_FROM_ALL)
 
 juce_add_plugin(Redbean
-	COMPANY_NAME "60cycle"
+	COMPANY_NAME "60 Cycle"
 	PLUGIN_MANUFACTURER_CODE Fw4x
 	PLUGIN_CODE Rdbn
 	PRODUCT_NAME "Redbean"
-	BUNDLE_ID io.github.patrickiel.redbean
+	BUNDLE_ID io.github.60cycle.redbean
 	ICON_BIG ${CMAKE_CURRENT_SOURCE_DIR}/resources/icon.png    # from resources/icon.svg, by tools/build_icon.sh
 	FORMATS VST3 AU Standalone
 	IS_SYNTH FALSE
