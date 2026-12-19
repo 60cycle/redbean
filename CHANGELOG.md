@@ -3,6 +3,12 @@
 What changed for people who use Redbean, newest first. Each release has one section, `## <version> (<date>)`;
 its text becomes the release notes.
 
+## 0.1.2 (2026-12-19)
+
+- On macOS the standalone app now asks for access to your audio input the first time it starts. Until now macOS gave it silence on every input, your audio interface included, without ever asking. Click *Allow*; if you said no, turn Redbean on under *System Settings → Privacy & Security → Microphone*. The plugin in your DAW gets its input from the DAW and is unchanged.
+- The scroll wheel turns the knobs and the selectors on macOS, with a trackpad and a Magic Mouse too: one step a notch, the way you scroll, also with natural scrolling. Shift+wheel still makes fine steps.
+- Redbean has moved to github.com/60cycle/redbean, and your DAW now lists it under the maker *60 Cycle*. Your projects and presets load as before. The update check looks there from now on.
+
 ## 0.1.1 (2026-12-12)
 
 - Changes you make on the unit are kept when you close Redbean, even if you close it right after turning a knob. The unit stores its current sound only after about 7 seconds without changes, so until now the last tweaks before closing could be lost, and the knobs came back as the preset had them. Redbean now has it store them as it closes, in the standalone app and in your DAW alike.
