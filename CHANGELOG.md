@@ -3,6 +3,11 @@
 What changed for people who use Redbean, newest first. Each release has one section, `## <version> (<date>)`;
 its text becomes the release notes.
 
+## 0.1.3 (2026-12-20)
+
+- Lower latency: Redbean now adds 1.3 ms at 48 kHz (64 samples), down from about 3 ms. It was holding back more sound than it needed to.
+- Your DAW is now told the whole delay. Until now it was told 99 samples at 48 kHz while the sound came about 149 late, so a Redbean track sat about 1 ms behind the others. Now it lines up, for example when you blend it with the dry guitar track or a second amp.
+
 ## 0.1.2 (2026-12-19)
 
 - On macOS the standalone app now asks for access to your audio input the first time it starts. Until now macOS gave it silence on every input, your audio interface included, without ever asking. Click *Allow*; if you said no, turn Redbean on under *System Settings → Privacy & Security → Microphone*. The plugin in your DAW gets its input from the DAW and is unchanged.
