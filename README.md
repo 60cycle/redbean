@@ -95,6 +95,7 @@ Requirements: CMake ≥ 3.22, a C++20 compiler (GCC 11, Clang 14, Xcode 15 or Vi
 ```
 git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE third_party/JUCE8
 git -C third_party/JUCE8 apply ../../plugin/patches/juce8-linux-webview.patch
+git -C third_party/JUCE8 apply ../../plugin/patches/juce8-jack-buffer-size.patch
 cmake -S plugin -B plugin/build -DCMAKE_BUILD_TYPE=Release
 cmake --build plugin/build --target Redbean_All -j8
 ```
@@ -130,6 +131,6 @@ It writes `firmware/extracted/20_data.raw` (the flash image), `re/host8051.bin` 
 ## Legal
 
 - **License:** Copyright © 2026 Patrick Demichiel. Free software under the GNU Affero General Public License, version 3 ([LICENSE](LICENSE)). There is no warranty.
-- **Third-party components:** listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The changes made to MAME's SHARC core are in `sim/sharc/`, the change to JUCE in `plugin/patches/`. If you pass a binary on, include its `licenses` folder; `plugin/collect-licenses.sh <folder>` creates it.
+- **Third-party components:** listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). The changes made to MAME's SHARC core are in `sim/sharc/`, the changes to JUCE in `plugin/patches/`. If you pass a binary on, include its `licenses` folder; `plugin/collect-licenses.sh <folder>` creates it.
 - **Firmware:** none is included, and the plugin downloads none. The firmware is © Line 6 and stays under Line 6's license terms. You download it yourself from Line 6 and accept their license agreement there; this project only links to Line 6's own download page and grants no rights to the firmware. Making sure your use complies with Line 6's terms is up to you. Use only an update file you are entitled to, and don't redistribute it.
 - **Trademarks:** Line 6, POD and PODxt are trademarks of Yamaha Guitar Group, Inc., named here only to say which firmware the plugin runs. Redbean is an independent project, not affiliated with, endorsed or sponsored by Yamaha Guitar Group or Line 6. VST is a registered trademark of Steinberg Media Technologies GmbH.

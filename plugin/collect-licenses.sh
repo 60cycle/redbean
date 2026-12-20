@@ -30,8 +30,9 @@ put zlib-README.txt "$mods/juce_core/zip/zlib/README"
 put FLAC-LICENSE.txt "$mods/juce_audio_formats/codecs/flac/Flac Licence.txt"
 put OggVorbis-LICENSE.txt "$mods/juce_audio_formats/codecs/oggvorbis/Ogg Vorbis Licence.txt"
 
-# the change made to JUCE: part of the source that goes with a binary
+# the changes made to JUCE: part of the source that goes with a binary
 put juce8-linux-webview.patch "$root/plugin/patches/juce8-linux-webview.patch"
+put juce8-jack-buffer-size.patch "$root/plugin/patches/juce8-jack-buffer-size.patch"
 
 # macOS builds have the Audio Unit, which is built on Apple's Audio Unit SDK
 if [ "$(uname)" = "Darwin" ]; then

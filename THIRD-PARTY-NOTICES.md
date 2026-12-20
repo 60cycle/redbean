@@ -13,7 +13,7 @@ update file you provide; that file stays under Line 6's licence terms.
 
 | Component | Version | Licence | Source |
 |---|---|---|---|
-| JUCE framework, with the change in `plugin/patches/` | 8.0.15 | AGPL-3.0 | https://github.com/juce-framework/JUCE |
+| JUCE framework, with the changes in `plugin/patches/` | 8.0.15 | AGPL-3.0 | https://github.com/juce-framework/JUCE |
 | MAME ADSP-2106x (SHARC) interpreter and disassembler, with changes (`sim/sharc/`) | as of 2026 | BSD-3-Clause, © Ville Linde (`sim/sharc/LICENSE-MAME.txt`) | https://github.com/mamedev/mame |
 | VST 3 SDK (bundled with JUCE) | as bundled | MIT, © Steinberg Media Technologies GmbH | https://github.com/steinbergmedia/vst3sdk |
 | ASIO SDK header `iasiodrv.h` (bundled with JUCE; ASIO is used on Windows only) | as bundled | GPL-3.0 (the GPL option of its dual licence), © Steinberg Media Technologies GmbH | https://github.com/steinbergmedia/asiosdk |

@@ -50,6 +50,7 @@ jobs:
         run: |
           git clone --depth 1 --branch 8.0.15 https://github.com/juce-framework/JUCE third_party/JUCE8
           git -C third_party/JUCE8 apply ../../plugin/patches/juce8-linux-webview.patch
+          git -C third_party/JUCE8 apply ../../plugin/patches/juce8-jack-buffer-size.patch
 
       - name: Configure
         shell: bash

@@ -3,20 +3,20 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "10.15" CACHE STRING "Oldest macOS the binaries 
 project(RedbeanPlugin VERSION 0.1.3 LANGUAGES C CXX)
 
 # Redbean: runs the firmware of a Line 6 PODxt (proof of concept). The face (ui/index.html in a WebView) and the unit's firmware, run by the emulation in sim/
-# (8051 host + SHARC DSP; the SHARC core is MAME's, BSD-3-Clause). JUCE 8 with the Linux WebView patch in plugin/patches/.
+# (8051 host + SHARC DSP; the SHARC core is MAME's, BSD-3-Clause). JUCE 8 with the patches in plugin/patches/.
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-# JUCE 8.0.15 with plugin/patches/juce8-linux-webview.patch: third_party/JUCE8 (see README.md), else box4's checkout
+# JUCE 8.0.15 with the patches in plugin/patches/: third_party/JUCE8 (see README.md), else box4's checkout
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/JUCE8/CMakeLists.txt)
 	set(JUCE_DEFAULT ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/JUCE8)
 else()
 	set(JUCE_DEFAULT ${CMAKE_CURRENT_SOURCE_DIR}/../../box4/third_party/JUCE8)
 endif()
-set(JUCE_DIR ${JUCE_DEFAULT} CACHE PATH "JUCE 8.0.15 checkout, with plugin/patches/juce8-linux-webview.patch applied")
+set(JUCE_DIR ${JUCE_DEFAULT} CACHE PATH "JUCE 8.0.15 checkout, with the patches in plugin/patches/ applied")
 add_subdirectory(${JUCE_DIR} JUCE EXCLUDE_FROM_ALL)
 
 juce_add_plugin(Redbean

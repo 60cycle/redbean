@@ -1,0 +1,116 @@
+diff --git a/modules/juce_audio_devices/native/juce_JackAudio.cpp b/modules/juce_audio_devices/native/juce_JackAudio.cpp
+index 34f5a6a..b9706c8 100644
+--- a/modules/juce_audio_devices/native/juce_JackAudio.cpp
++++ b/modules/juce_audio_devices/native/juce_JackAudio.cpp
+@@ -75,6 +75,8 @@ JUCE_DECL_JACK_FUNCTION (int, jack_activate, (jack_client_t* client), (client))
+ JUCE_DECL_JACK_FUNCTION (int, jack_deactivate, (jack_client_t* client), (client))
+ JUCE_DECL_JACK_FUNCTION (jack_nframes_t, jack_get_buffer_size, (jack_client_t* client), (client))
+ JUCE_DECL_JACK_FUNCTION (jack_nframes_t, jack_get_sample_rate, (jack_client_t* client), (client))
++JUCE_DECL_JACK_FUNCTION (int, jack_set_buffer_size, (jack_client_t* client, jack_nframes_t nframes), (client, nframes))
++JUCE_DECL_JACK_FUNCTION (int, jack_set_buffer_size_callback, (jack_client_t* client, JackBufferSizeCallback bufsize_callback, void* arg), (client, bufsize_callback, arg))
+ JUCE_DECL_VOID_JACK_FUNCTION (jack_on_shutdown, (jack_client_t* client, void (*function) (void* arg), void* arg), (client, function, arg))
+ JUCE_DECL_VOID_JACK_FUNCTION (jack_on_info_shutdown, (jack_client_t* client, JackInfoShutdownCallback function, void* arg), (client, function, arg))
+ JUCE_DECL_JACK_FUNCTION (void* , jack_port_get_buffer, (jack_port_t* port, jack_nframes_t nframes), (port, nframes))
+@@ -262,7 +264,14 @@ public:
+         Array<int> sizes;
+ 
+         if (client != nullptr)
+-            sizes.add (static_cast<int> (juce::jack_get_buffer_size (client)));
++        {
++            // the server may round a size it does not support (PipeWire keeps to clock.min-quantum / max-quantum)
++            for (int size = 32; size <= 2048; size *= 2)
++                sizes.add (size);
++
++            sizes.addIfNotAlreadyThere (static_cast<int> (juce::jack_get_buffer_size (client)));
++            sizes.sort();
++        }
+ 
+         return sizes;
+     }
+@@ -287,7 +296,7 @@ public:
+     }
+ 
+     String open (const BigInteger& inputChannels, const BigInteger& outputChannels,
+-                 double /* sampleRate */, int /* bufferSizeSamples */) override
++                 double /* sampleRate */, int bufferSizeSamples) override
+     {
+         if (client == nullptr)
+         {
+@@ -304,9 +313,24 @@ public:
+         juce::jack_on_shutdown (client, shutdownCallback, this);
+         juce::jack_on_info_shutdown (client, infoShutdownCallback, this);
+         juce::jack_set_xrun_callback (client, xrunCallback, this);
++        juce::jack_set_buffer_size_callback (client, bufferSizeCallback, this);
++
++        // the buffer size asked for: JACK changes it for the whole server, PipeWire for as long as this client runs
++        const auto wantedSize = static_cast<jack_nframes_t> (jmax (0, bufferSizeSamples));
++        const bool changeSize = wantedSize > 0 && wantedSize != juce::jack_get_buffer_size (client);
++
++        if (changeSize)
++            juce::jack_set_buffer_size (client, wantedSize);
++
+         juce::jack_activate (client);
+         deviceIsOpen = true;
+ 
++        // PipeWire applies the size once the client runs: wait for it (briefly, the server may round it), so that the
++        // callback starts at that size and not just before it changes
++        if (changeSize)
++            for (int i = 0; i < 50 && juce::jack_get_buffer_size (client) != wantedSize; ++i)
++                Thread::sleep (10);
++
+         if (! inputChannels.isZero())
+         {
+             forEachClientChannel (inputName, false, [&] (const char* portName, int index)
+@@ -364,6 +388,7 @@ public:
+             jassert (result == 0);
+ 
+             juce::jack_set_xrun_callback (client, xrunCallback, nullptr);
++            juce::jack_set_buffer_size_callback (client, bufferSizeCallback, nullptr);
+             juce::jack_set_process_callback (client, processCallback, nullptr);
+             juce::jack_set_port_connect_callback (client, portConnectCallback, nullptr);
+             juce::jack_on_shutdown (client, shutdownCallback, nullptr);
+@@ -378,7 +403,10 @@ public:
+         if (deviceIsOpen && newCallback != callback)
+         {
+             if (newCallback != nullptr)
++            {
++                preparedBufferSize.store (getCurrentBufferSizeSamples());
+                 newCallback->audioDeviceAboutToStart (this);
++            }
+ 
+             AudioIODeviceCallback* const oldCallback = callback;
+ 
+@@ -498,6 +526,25 @@ private:
+         return 0;
+     }
+ 
++    // the server's buffer size changed (this client asked, or another client, or the server's settings): the callback
++    // is told to stop and start again at the new size, as it was prepared for the old one. It does not run during process()
++    static int bufferSizeCallback (jack_nframes_t nframes, void* callbackArgument)
++    {
++        if (auto* device = static_cast<JackAudioIODevice*> (callbackArgument))
++        {
++            const ScopedLock sl (device->callbackLock);
++
++            if (device->callback != nullptr && device->preparedBufferSize.load() != static_cast<int> (nframes))
++            {
++                device->preparedBufferSize.store (static_cast<int> (nframes));
++                device->callback->audioDeviceStopped();
++                device->callback->audioDeviceAboutToStart (device);
++            }
++        }
++
++        return 0;
++    }
++
+     static int xrunCallback (void* callbackArgument)
+     {
+         if (callbackArgument != nullptr)
+@@ -585,6 +632,7 @@ private:
+     BigInteger activeInputChannels, activeOutputChannels;
+ 
+     std::atomic<int> xruns { 0 };
++    std::atomic<int> preparedBufferSize { 0 };     // the size the callback was last started at
+ 
+     std::function<void()> notifyChannelsChanged;
+     MainThreadDispatcher mainThreadDispatcher { *this };
