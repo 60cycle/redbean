@@ -84,7 +84,7 @@ To find out, Redbean asks GitHub for the latest release, at most once a day and 
 ## Limits
 
 - One instance runs two emulated processors in real time, a large share of one CPU core.
-- The unit runs at its own rate, 39062.5 Hz; the plugin resamples to and from the host's rate. Latency is about 2 ms at 48 kHz, reported to the host.
+- The unit runs at its own rate, 39062.5 Hz; the plugin resamples to and from the host's rate. Latency is 1.3 ms (64 samples at 48 kHz), reported to the host; 0.8 ms of it is the unit's own.
 - Only firmware 3.01 is known to run. Model packs (FX Junkie, Metal Shop, Bass Expansion and others) are not supported.
 - The USB audio and the FBV foot controller are not emulated.
 

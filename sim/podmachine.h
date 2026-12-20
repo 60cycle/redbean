@@ -16,6 +16,9 @@ class PodMachine
 {
 public:
 	static constexpr double kRate = 39062.5;	// the DSP's sample rate (60 MHz / 1536)
+	// frames the output lags the input, whatever the tone: the DSP works in blocks of 16 frames (its SPORT DMA buffers)
+	// and its output is two blocks behind its input. Measured with an impulse; the models add 0 to 2 frames of their own
+	static constexpr int kLatency = 32;
 	static constexpr int kLcdBytes = 2 * 4 * 61;	// two SED1520 controllers, 4 pages of 61 columns
 	// a tone (the edit buffer) as the unit's SysEx carries it: a 16-character name, then byte 32 + cc holds the value
 	// of MIDI controller cc

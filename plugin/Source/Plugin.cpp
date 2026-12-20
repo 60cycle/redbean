@@ -224,7 +224,10 @@ public:
 	// CC numbers of the amp knobs, as the unit sends and receives them (manual, MIDI appendix); Output is the analog
 	// master volume, applied here
 	static constexpr int kKnobCc[g_numKnobs] = {13, 14, 15, 16, 21, 17, -1, 18};
-	static constexpr int kPrimeFrames = 64;		// machine frames of output kept ahead of the host
+	// machine frames of output kept ahead of the host. The two rate conversions already leave a spare output after every
+	// host block, whatever its size (each starts one output ahead, see StreamResampler::Delay), so this is only a
+	// margin; it is latency, so it is kept small
+	static constexpr int kPrimeFrames = 4;
 
 	PodProcessor()
 		: AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
@@ -316,7 +319,8 @@ public:
 		m_fromMachine.setRates(PodMachine::kRate, _sr);
 		primeOutput();
 		m_inL.resize(4096); m_inR.resize(4096); m_outL.resize(4096); m_outR.resize(4096);
-		const double latency = StreamResampler::Delay + (kPrimeFrames + StreamResampler::Delay) / PodMachine::kRate * _sr;
+		// the way in, then at the unit's rate: the frames kept ahead, the way out and the unit's own delay
+		const double latency = StreamResampler::Delay + (kPrimeFrames + StreamResampler::Delay + PodMachine::kLatency) / PodMachine::kRate * _sr;
 		setLatencySamples(juce::roundToInt(latency));
 	}
 	void releaseResources() override {}
@@ -695,7 +699,7 @@ private:
 	{
 		m_toMachine.reset();
 		m_fromMachine.reset();
-		std::vector<float> z(kPrimeFrames + StreamResampler::Delay, 0.0f);
+		std::vector<float> z(kPrimeFrames, 0.0f);	// the resampler's own Delay comes on top, see the latency in prepareToPlay
 		m_fromMachine.push(z.data(), z.data(), z.size());
 	}
 
