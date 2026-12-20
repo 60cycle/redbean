@@ -3,6 +3,13 @@
 What changed for people who use Redbean, newest first. Each release has one section, `## <version> (<date>)`;
 its text becomes the release notes.
 
+## 0.2.0 (2026-12-20)
+
+- The standalone app on Linux lets you choose the buffer size with JACK, from 32 to 2048 samples, under *Options → Audio/MIDI Settings*. Until now it offered only the size your system happened to run at, with PipeWire usually 1024 samples (21 ms), which feels slow to play through. A smaller size responds sooner; if you hear clicks, take the next size up. With PipeWire the size holds while Redbean runs and goes back when you close it. A JACK server keeps it until something changes it.
+- If another app or your system changes the buffer size while Redbean runs, Redbean now follows it and keeps playing at the new size.
+- The sample rate with JACK is still your system's: JACK sets it for all apps at once.
+- The plugin in your DAW is unchanged: there your DAW's audio settings decide the buffer size.
+
 ## 0.1.3 (2026-12-20)
 
 - Lower latency: Redbean now adds 1.3 ms at 48 kHz (64 samples), down from about 3 ms. It was holding back more sound than it needed to.
