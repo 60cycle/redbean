@@ -47,6 +47,18 @@
   :focus-visible > .focus { display: inline; }
   .btn.down .cap, .soft.down .cap { transform: translateY(1px); }
   .btn.down .cap > rect, .soft.down .cap > rect { fill: #1f1f24; }
+  /* lit, as the firmware lights the button's LED: an amber rim and a yellow legend on the dark cap */
+  .btn.lit .cap > rect { stroke: #f2a92b; stroke-width: 1.1; }
+  #face .btn.lit text { fill: #ffc845; }
+  /* TAP flashes for about 50 ms a beat, as long as a frame or two: it fades out like an LED, so each flash shows alike */
+  .btn[data-id=tap] .cap > rect { transition: stroke .15s ease-out; }
+  #face .btn[data-id=tap] text { transition: fill .15s ease-out; }
+  .btn.lit[data-id=tap] .cap > rect, #face .btn.lit[data-id=tap] text { transition: none; }
+  /* blinking, as SAVE does while a tone is saved: drawn here at the firmware's rate, 50 ms on, 50 ms off */
+  .btn.blink .cap > rect { animation: blinkRim .1s step-end infinite; }
+  #face .btn.blink text { animation: blinkLegend .1s step-end infinite; }
+  @keyframes blinkRim { 0% { stroke: #f2a92b; stroke-width: 1.1px; } 50% { stroke: #43434b; stroke-width: .7px; } }
+  @keyframes blinkLegend { 0% { fill: #ffc845; } 50% { fill: #f4efe9; } }
 
   #drop { position: absolute; inset: 34px 0 0 0; display: none; align-items: center; justify-content: center; font-size: 18px;
     background: rgba(10,10,12,.82); border: 2px dashed #777; z-index: 10; pointer-events: none; }
@@ -373,10 +385,24 @@ function pressable(e, id) {
   e.addEventListener("keydown", (ev) => { if ((ev.key === " " || ev.key === "Enter") && !ev.repeat) { ev.preventDefault(); down(ev); } });
   e.addEventListener("keyup", (ev) => { if (ev.key === " " || ev.key === "Enter") up(); });
 }
+const buttonEls = {};	// id -> the button's group, for its LED
+const EFFECT_BUTTONS = ["comp", "stomp", "mod", "delay", "cab"];	// their LED says the effect is on
+// light the buttons the firmware lights; leds: { id: "on" | "off" | "blink" }, any subset
+function setLeds(leds) {
+  for (const [id, state] of Object.entries(leds)) {
+    const g = buttonEls[id]; if (!g) continue;
+    const on = state === "on";
+    g.classList.toggle("lit", on);
+    g.classList.toggle("blink", state === "blink");
+    if (EFFECT_BUTTONS.includes(id)) g.setAttribute("aria-pressed", on);
+  }
+}
+function ledsOff() { setLeds(Object.fromEntries(Object.keys(buttonEls).map((id) => [id, "off"]))); }
 function buildButtons() {
   for (const b of BUTTONS) {
     const g = svg("g", { class: "btn", transform: `translate(${b.x} ${b.y}) rotate(${b.rot})` });
     focusable(g, "button", b.label + (b.sub || b.sub2 || ""));
+    buttonEls[b.id] = g; g.setAttribute("data-id", b.id);
     svg("rect", { x: -16.5, y: -8.5, width: 33, height: 19, rx: 9, fill: C.black }, g);	// its side, below the cap
     const cap = svg("g", { class: "cap" }, g);
     svg("rect", { x: -16.5, y: -9.5, width: 33, height: 18, rx: 9, fill: C.cap, stroke: C.capEdge, "stroke-width": .7 }, cap);
@@ -520,7 +546,7 @@ function lcdFromControllers(bytes) {
 // ---------------------------------------------------------------- host bridge
 // to the host: knob {id, value 0..127}, gesture {id, begin}, encoder {id, delta}, button {id, down}, option {id, on},
 // addFirmware, firmwareData {name, data}, loadTone, toneData {name, data}, saveTone, openUpdate, skipUpdate
-// from the host: window.redbean.setLcd(base64 of 488 bytes), setKnob(id, v), setStatus(text),
+// from the host: window.redbean.setLcd(base64 of 488 bytes), setLeds({id: "on" | "off" | "blink"}), setKnob(id, v), setStatus(text),
 // note(text), startDemo(), stopDemo(), askFirmware(), lcdMessage(text with \n), setOption(id, on),
 // setUpdate(version of a newer release, or "" for none)
 const bridge = (() => {
@@ -530,15 +556,15 @@ const bridge = (() => {
 })();
 window.redbean = {
   setLcd(b64) { stopAsk(); const s = atob(b64); const a = new Uint8Array(s.length); for (let i = 0; i < s.length; ++i) a[i] = s.charCodeAt(i); lcdFromControllers(a); },
-  setLeds() {},	// the buttons are unlit
+  setLeds,
   setKnob(id, v) { setKnob(id, v, false); },
   setStatus(text) { $("#status").textContent = text; },
   setOption(id, on) { const e = $("#" + id); if (e) e.checked = !!on; },
   setUpdate(version) { $("#update").hidden = !version; $("#updateOpen").textContent = version ? `Update: ${version}` : ""; },
   note: showNote,
-  startDemo() { stopAsk(); if (!demo) demo = makeDemo(); },
-  stopDemo() { demo = null; stopAsk(); },
-  askFirmware() { demo = null; startAsk(); },
+  startDemo() { stopAsk(); ledsOff(); if (!demo) demo = makeDemo(); },
+  stopDemo() { demo = null; stopAsk(); ledsOff(); },
+  askFirmware() { demo = null; startAsk(); ledsOff(); },
   lcdMessage(text) { stopAsk(); lcdClear(); const lines = String(text).split("\n"); lines.forEach((t, i) => lcdText(t, Math.floor(61 - lcdTextWidth(t, "6x10", true) / 2), 16 - lines.length * 6 + i * 12, "6x10", 1, true)); lcdShow(); },
 };
 if (bridge.live && window.__JUCE__.backend.addEventListener)
@@ -599,7 +625,8 @@ function makeDemo() {
   const FX = ["Bypass", "Comp", "Chorus", "Flanger", "Phaser", "Tremolo", "Analog Delay", "Tape Echo", "Swell", "Octave Fuzz",
     "Auto Wah", "Rotary Drum", "Sweep Echo", "Ping Pong", "Bubble Echo", "Dimension"];
   const KNOBNAME = { drive: "DRIVE", bass: "BASS", mid: "MIDDLE", treble: "TREBLE", presence: "PRESENCE", chanvol: "CHAN VOL", output: "OUTPUT", reverb: "REVERB" };
-  const D = { chan: 0, amp: 18, fx: 0, gate: false, eq: true, manual: false, dirty: false, popup: null, popupUntil: 0, tweak: 64 };
+  const D = { chan: 0, amp: 18, fx: 0, gate: false, eq: true, manual: false, dirty: false, popup: null, popupUntil: 0, tweak: 64,
+    fxOn: { comp: false, stomp: true, mod: false, delay: true, cab: true } };
   const chanName = () => `${(D.chan >> 2) + 1}${"ABCD"[D.chan & 3]}`;
   function draw() {
     lcdClear();
@@ -625,6 +652,7 @@ function makeDemo() {
   }
   function popup(name, value) { D.popup = { name, value }; D.popupUntil = performance.now() + 1400; draw(); setTimeout(draw, 1450); }
   draw();
+  setLeds(Object.fromEntries(Object.entries(D.fxOn).map(([id, on]) => [id, on ? "on" : "off"])));
   return {
     knob(id, v) { if (id !== "output") D.dirty = !D.manual; popup(KNOBNAME[id], v); },
     encoder(id, d) {
@@ -635,7 +663,7 @@ function makeDemo() {
     },
     button(id, down) {
       if (!down) return;
-      if (["comp", "stomp", "mod", "delay"].includes(id)) D.dirty = true;
+      if (EFFECT_BUTTONS.includes(id)) { D.dirty = true; D.fxOn[id] = !D.fxOn[id]; setLeds({ [id]: D.fxOn[id] ? "on" : "off" }); }
       else if (id === "save") { D.dirty = false; draw(); }
       else if (id === "soft1") { D.manual = !D.manual; draw(); }
       else if (id === "soft3") { D.gate = !D.gate; draw(); }

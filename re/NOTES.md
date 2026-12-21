@@ -102,8 +102,12 @@ Source: your `PODxt_3_01.xtf` → `firmware/extracted/20_data.raw` (1 MB flash i
   4/5 (EFFECT TWEAK), 6/7 (EFFECTS), sampled by the timer 0 ISR into a buffer that 5923 decodes. Rest = both lines high;
   11 -> 10 -> 00 -> 01 -> 11 (b1b0) is one detent clockwise (Select: 1A -> 1B), the reverse counter-clockwise
   (Select: 1A -> Manual Mode).
-- LEDs: the timer 0 ISR writes iram 72h & 73h to C006: bit 1 DELAY, 2 MOD, 3 STOMP, 4 COMP, 5 CAB/AIR, 6 TUNER, 7 SAVE.
-  The TAP LED is P1.7, pulse-width modulated (iram 14h = brightness 0..16).
+- LEDs: the timer 0 ISR writes iram 72h & 73h to C006 (a set bit is lit): bit 0 CAB/AIR, 1 DELAY, 2 MOD, 3 STOMP,
+  4 COMP, 5 EDIT, 6 TUNER, 7 SAVE. E102 sets LED R7 (0..7 these bits, 8 TAP, 9 all) to 2Dh.4; A2C3 lights the effect
+  LEDs from the tone: COMP CC 26, STOMP CC 25, MOD CC 50, DELAY CC 28, CAB CC 71 (cab model) not 0.
+  The TAP LED is P1.6, low = lit: the ISR drives it with NOT(2Eh.3 AND 2Eh.4), 2Eh.3 = the delay or the mod follows
+  the tempo (CC 31 or CC 51 not 0), 2Eh.4 = the beat; a short flash per beat.
+  P1.7 is a separate PWM output at a steady level (iram 14h, 0..16, 10 after power-up), probably the LCD contrast.
 - The pots (Drive ... Reverb) are not on this bus; in the plugin they reach the firmware as their MIDI CCs.
 
 ## SHARC core additions

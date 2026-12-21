@@ -63,7 +63,14 @@ bool PodMachine::load(const std::vector<uint8_t>& _flash)
 	m_mcu->setAltTx([this](uint8_t _b) { if (onMidiOut) onMidiOut(_b); }, 1000);
 	m_mcu->setXWrite([this](uint16_t _a, uint8_t _v)
 	{
-		if (_a == 0xC006) { if (_v != 0xff) m_ledLatch = _v; return true; }
+		if (_a == 0xC006)
+		{
+			if (_v == 0xff) return true;	// released to read the buttons, not lit
+			for (int b = 0; b < 8; ++b)
+				if ((m_ledLatch ^ _v) >> b & 1) { auto& t = m_ledToggles[b]; t[2] = t[1]; t[1] = t[0]; t[0] = m_frames; }
+			m_ledLatch = _v;
+			return true;
+		}
 		if (_a == 0xC002) { if (onHostByte) onHostByte(_v); m_dsp.hostWrite(_v); return true; }
 		if (_a >= 0xC008 && _a <= 0xC00B)
 		{
@@ -116,10 +123,19 @@ void PodMachine::frame(float _inL, float _inR, float& _outL, float& _outR)
 	m_mcuBudget += kMcuCyclesPerFrame;
 	while (m_mcuBudget > 0)
 		m_mcuBudget -= m_mcu->step();
-	m_tapAvg += ((m_mcu->sfrValue(0x90) & 0x80 ? 1.0f : 0.0f) - m_tapAvg) * (1.0f / 128.0f);
+	m_tapAvg += ((m_mcu->sfrValue(0x90) & 0x40 ? 0.0f : 1.0f) - m_tapAvg) * (1.0f / 128.0f);
+	if (m_tapAvg > 0.5f) m_tapLit = true;
 	++m_frames;
 	_outL = float(out[0] / 2147483648.0);
 	_outR = float(out[1] / 2147483648.0);
+}
+
+uint8_t PodMachine::ledBlink() const
+{
+	uint8_t blink = 0;
+	for (int b = 0; b < 8; ++b)
+		if (m_ledToggles[b][2] && m_frames - m_ledToggles[b][2] < kBlinkFrames) blink |= 1 << b;
+	return blink;
 }
 
 uint8_t PodMachine::panelRead()
