@@ -3,6 +3,12 @@
 What changed for people who use Redbean, newest first. Each release has one section, `## <version> (<date>)`;
 its text becomes the release notes.
 
+## 0.3.0 (2026-12-21)
+
+- The buttons on Redbean's panel now light up as they do on the unit: COMP, STOMP, MOD and DELAY while their effect is on, CAB/A.I.R. while a cab is loaded, EDIT in edit mode, TUNE in the tuner, and SAVE blinks while a tone is saved.
+- TAP flashes on the beat while the delay or the modulation follows the tempo. Until now it looked lit all the time.
+- The lights go out when the unit's firmware stops and come back when it runs again.
+
 ## 0.2.0 (2026-12-20)
 
 - The standalone app on Linux lets you choose the buffer size with JACK, from 32 to 2048 samples, under *Options → Audio/MIDI Settings*. Until now it offered only the size your system happened to run at, with PipeWire usually 1024 samples (21 ms), which feels slow to play through. A smaller size responds sooner; if you hear clicks, take the next size up. With PipeWire the size holds while Redbean runs and goes back when you close it. A JACK server keeps it until something changes it.
