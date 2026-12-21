@@ -3,6 +3,12 @@
 What changed for people who use Redbean, newest first. Each release has one section, `## <version> (<date>)`;
 its text becomes the release notes.
 
+## 0.3.1 (2026-12-21)
+
+- Without audio, for example with your audio interface unplugged, the display no longer asks for a firmware you have already installed. It now says *NO AUDIO, CHECK AUDIO SETTINGS*. Plug the interface back in, or choose another device in your DAW's audio settings (in the standalone app: *Options → Audio/MIDI Settings*).
+- Loading the firmware again, as the display asked, replaced the presets you had saved with the factory ones. If your firmware is installed, there is no need to load it again.
+- *Load tone* and *Save tone* also tell you when audio is missing, instead of asking for the firmware.
+
 ## 0.3.0 (2026-12-21)
 
 - The buttons on Redbean's panel now light up as they do on the unit: COMP, STOMP, MOD and DELAY while their effect is on, CAB/A.I.R. while a cab is loaded, EDIT in edit mode, TUNE in the tuner, and SAVE blinks while a tone is saved.
