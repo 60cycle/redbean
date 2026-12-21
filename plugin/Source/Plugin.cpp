@@ -460,8 +460,15 @@ public:
 	}
 
 
-	// LEDs as the firmware lights them: bit n = PodMachine::Button n lit
-	uint32_t leds() const { return m_leds.load(std::memory_order_relaxed); }
+	// LEDs as the firmware lights them: bit n = PodMachine::Button n lit. TAP is on if it flashed since the last call:
+	// its flashes are shorter than two of the editor's frames, and would flicker or be missed
+	uint32_t takeLeds()
+	{
+		const uint32_t l = m_leds.load(std::memory_order_relaxed);
+		return m_tapFlashed.exchange(false, std::memory_order_relaxed) ? l | 1u << PodMachine::Tap : l;
+	}
+	// the LEDs the firmware is blinking (SAVE while saving): bit n = PodMachine::Button n. The page blinks them itself
+	uint32_t ledsBlinking() const { return m_ledsBlink.load(std::memory_order_relaxed); }
 
 	// ------------------------------------------------------------------ audio
 	void processBlock(juce::AudioBuffer<float>& _buf, juce::MidiBuffer& _midi) override
@@ -595,12 +602,20 @@ public:
 			m_lcdSeq.store(s + 2, std::memory_order_release);
 		}
 		{
-			const uint8_t l = m_machine->ledLatch();
-			uint32_t leds = 0;
-			static constexpr int bit[8] = {-1, PodMachine::Delay, PodMachine::Mod, PodMachine::Stomp, PodMachine::Comp, PodMachine::Cab, PodMachine::Tuner, PodMachine::Save};
-			for (int i = 1; i < 8; ++i)
+			const uint8_t l = m_machine->ledLatch(), lb = m_machine->ledBlink();
+			uint32_t leds = 0, blink = 0;
+			static constexpr int bit[8] = {PodMachine::Cab, PodMachine::Delay, PodMachine::Mod, PodMachine::Stomp, PodMachine::Comp, PodMachine::Edit, PodMachine::Tuner, PodMachine::Save};
+			for (int i = 0; i < 8; ++i)
+			{
 				if (l & (1 << i)) leds |= 1u << bit[i];
-			if (m_machine->tapLed() > 0.5f) leds |= 1u << PodMachine::Tap;
+				if (lb & (1 << i)) blink |= 1u << bit[i];
+			}
+			m_ledsBlink.store(blink, std::memory_order_relaxed);
+			if (m_machine->takeTapLit())
+			{
+				leds |= 1u << PodMachine::Tap;
+				m_tapFlashed.store(true, std::memory_order_relaxed);
+			}
 			m_leds.store(leds, std::memory_order_relaxed);
 		}
 		// the unit's own knob values (preset and amp model changes, MIDI, the firmware's edits): the editor follows them
@@ -776,6 +791,8 @@ private:
 	std::array<uint64_t, PodMachine::NumButtons> m_pressedAt{};
 	std::array<std::atomic<int>, 4> m_encDelta{};
 	std::atomic<uint32_t> m_leds{0};
+	std::atomic<bool> m_tapFlashed{false};
+	std::atomic<uint32_t> m_ledsBlink{0};
 
 	std::array<uint8_t, PodMachine::kLcdBytes> m_lcdShared{};
 	std::atomic<uint32_t> m_lcdSeq{0};
@@ -1175,6 +1192,7 @@ private:
 			else call("stopDemo", {});
 			if (mode == Mode::starting) call("lcdMessage", {"STARTING..."});
 			m_lcdSerial = 0;
+			m_ledsShown = 0xffffffff;	// the page turned its lights off: send them again
 		}
 		const auto status = m_proc.status();
 		if (status != m_statusShown) { m_statusShown = status; call("setStatus", {status}); }
@@ -1187,15 +1205,17 @@ private:
 
 		if (mode == Mode::firmware)
 		{
-			const uint32_t leds = m_proc.leds();
-			if (leds != m_ledsShown)
+			// a blinking LED is sent as blinking, not as its state of the moment
+			const uint32_t blink = m_proc.ledsBlinking(), leds = m_proc.takeLeds() & ~blink;
+			if (leds != m_ledsShown || blink != m_blinkShown)
 			{
 				static const char* const names[PodMachine::NumButtons] = {"edit", "soft1", "soft2", "soft3", "soft4", "tap", "save", "comp", "stomp", "mod", "delay", "cab", "tune"};
 				auto* o = new juce::DynamicObject();
 				for (int b = 0; b < PodMachine::NumButtons; ++b)
-					o->setProperty(names[b], (leds >> b) & 1 ? "on" : "off");
+					o->setProperty(names[b], (blink >> b) & 1 ? "blink" : (leds >> b) & 1 ? "on" : "off");
 				call("setLeds", {juce::var(o)});
 				m_ledsShown = leds;
+				m_blinkShown = blink;
 			}
 		}
 		if (mode == Mode::firmware && m_proc.lcd(m_lcd, m_lcdSerial))
@@ -1226,7 +1246,7 @@ private:
 	juce::String m_statusShown;
 	std::array<uint8_t, PodMachine::kLcdBytes> m_lcd{};
 	uint32_t m_lcdSerial = 0;
-	uint32_t m_ledsShown = 0xffffffff;
+	uint32_t m_ledsShown = 0xffffffff, m_blinkShown = 0;
 	std::array<int, g_numKnobs> m_sent{};
 	std::array<bool, g_numKnobs> m_dragging{};
 	juce::SharedResourcePointer<UpdateCheck> m_updates;	// one for all windows of this process

@@ -76,10 +76,17 @@ public:
 	int param(int _cc);
 
 	// the LED latch as the firmware last lit it (C006, written by the timer interrupt; a set bit is lit):
-	// bit 1 DELAY, 2 MOD, 3 STOMP, 4 COMP, 5 CAB/AIR, 6 TUNER, 7 SAVE
+	// bit 0 CAB/AIR, 1 DELAY, 2 MOD, 3 STOMP, 4 COMP, 5 EDIT, 6 TUNER, 7 SAVE
 	uint8_t ledLatch() const { return m_ledLatch; }
-	// the TAP LED (P1.7, pulse-width modulated, high = lit), averaged over a few ms: 0..1
+	// the LEDs of ledLatch the firmware is blinking: toggled three times in the last 0.3 s. SAVE blinks at about 10 Hz
+	// (50 ms on, 50 ms off) while a tone is being saved, too fast to show by sampling the latch a few dozen times a second
+	uint8_t ledBlink() const;
+	// the TAP LED (P1.6, low = lit), averaged over a few ms: 0..1. It flashes with the tempo while the delay or the
+	// modulation follows it, and is dark otherwise
 	float tapLed() const { return m_tapAvg; }
+	// whether the TAP LED has been lit since the last call. Its flashes are short (10 ticks of timer 1, about 50 ms),
+	// shorter than an audio block can be: read this once a block, not tapLed, to miss none
+	bool takeTapLit() { const bool b = m_tapLit; m_tapLit = m_tapAvg > 0.5f; return b; }
 
 	// the LCD as the controllers hold it, chip * 244 + page * 61 + column; bit 0 = top row of the page
 	const std::array<uint8_t, kLcdBytes>& lcd() const { return m_lcd; }
@@ -120,7 +127,10 @@ private:
 	uint8_t panelRead();
 	uint32_t m_buttons = 0;
 	uint8_t m_ledLatch = 0xff;
+	static constexpr uint64_t kBlinkFrames = uint64_t(0.3 * kRate);
+	std::array<std::array<uint64_t, 3>, 8> m_ledToggles{};	// per latch bit, the frames of its last three toggles, latest first
 	float m_tapAvg = 0;
+	bool m_tapLit = false;
 	struct Encoder { uint8_t lines = 3; int pending = 0; int phase = 0; uint64_t next = 0; };
 	std::array<Encoder, 4> m_enc{};
 	void stepEncoders();
