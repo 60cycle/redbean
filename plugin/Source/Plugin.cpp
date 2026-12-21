@@ -368,6 +368,8 @@ public:
 	juce::String status() const { const juce::ScopedLock l(m_statusLock); return m_status; }
 	bool firmwareRunning() const { return m_running.load(); }
 	bool firmwareStarting() const { return m_starting.load(); }
+	// a unit has started, whether or not it runs: it goes live with the first audio block, so without audio it waits
+	bool firmwareBooted() const { return m_booted.load(); }
 
 	// the LCD as the firmware last drew it (editor timer): true if it changed since _serial
 	bool lcd(std::array<uint8_t, PodMachine::kLcdBytes>& _out, uint32_t& _serial) const
@@ -745,6 +747,7 @@ private:
 				setStatus("Firmware 3.01");
 			m_readyGen = gen;
 			delete m_ready.exchange(m.release());
+			m_booted = true;		// before m_starting: the editor never sees neither
 			m_starting = false;
 		});
 	}
@@ -757,7 +760,7 @@ private:
 	std::thread m_bootThread;
 	std::atomic<PodMachine*> m_ready{nullptr}, m_retired{nullptr};
 	PodMachine* m_machine = nullptr;			// audio thread
-	std::atomic<bool> m_running{false}, m_starting{false}, m_faultReported{false}, m_faultPending{false};
+	std::atomic<bool> m_running{false}, m_starting{false}, m_booted{false}, m_faultReported{false}, m_faultPending{false};
 	juce::CriticalSection m_statusLock;
 	juce::String m_status;
 
@@ -982,7 +985,8 @@ public:
 	void resized() override { m_browser->setBounds(getLocalBounds()); }
 
 private:
-	enum class Mode { unknown, demo, starting, firmware };
+	enum class Mode { unknown, demo, starting, noAudio, firmware };
+	static constexpr int kNoAudioTicks = 15;	// of the 30 Hz timer: audio this late is missing, not just starting
 	enum class ToneWanted { none, save, mergeL6t };
 
 	struct Browser : juce::WebBrowserComponent
@@ -1015,6 +1019,12 @@ private:
 		call("note", {msg});
 	}
 
+	// why the unit takes and gives no tone
+	juce::String notRunning() const
+	{
+		return m_proc.firmwareBooted() ? "No audio running: check the audio settings" : "No firmware running: load the firmware first";
+	}
+
 	// a tone file from the user: .syx (the unit's SysEx) goes in as it is; a .l6t (Line 6 Edit) sets what it holds over
 	// the unit's current tone, so that waits for the unit to send it
 	void loadTone(const juce::MemoryBlock& _data)
@@ -1030,7 +1040,7 @@ private:
 		if (!tone::fromSyx(d, _data.getSize(), t))
 			call("note", {"No PODxt tone in that file: a .l6t, or a .syx with an edit buffer or patch dump"});
 		else if (!m_proc.loadTone(t))
-			call("note", {"No firmware running: load the firmware first"});
+			call("note", {notRunning()});
 		else
 			call("note", {"Loaded tone: " + juce::String(tone::name(t))});
 	}
@@ -1038,7 +1048,7 @@ private:
 	// asks the unit for its tone; toneAnswered acts on the answer
 	bool askTone(ToneWanted _for)
 	{
-		if (!m_proc.requestTone()) { call("note", {"No firmware running: load the firmware first"}); return false; }
+		if (!m_proc.requestTone()) { call("note", {notRunning()}); return false; }
 		m_toneWanted = _for;
 		m_toneAskedAt = juce::Time::getMillisecondCounter();
 		return true;
@@ -1065,7 +1075,7 @@ private:
 			if (!l6t::toTone(static_cast<const uint8_t*>(m_l6t.getData()), m_l6t.getSize(), t, err, warnings))
 				call("note", {"Could not read the tone: " + juce::String(err)});
 			else if (!m_proc.loadTone(t))
-				call("note", {"No firmware running: load the firmware first"});
+				call("note", {notRunning()});
 			else
 				call("note", {"Loaded tone: " + juce::String(tone::name(t)) + (warnings.empty() ? "" : " (" + juce::String(warnings.front()) + ")"), 4000});
 			m_l6t.reset();
@@ -1183,14 +1193,19 @@ private:
 		m_proc.freeRetired();
 		if (!m_loaded) return;
 
-		// what the face shows: the firmware's LCD, or the demo while there is none
-		const Mode mode = m_proc.firmwareRunning() ? Mode::firmware : m_proc.firmwareStarting() ? Mode::starting : Mode::demo;
+		// what the face shows: the firmware's LCD, or why there is none
+		Mode mode = m_proc.firmwareRunning() ? Mode::firmware : m_proc.firmwareStarting() ? Mode::starting
+				  : m_proc.firmwareBooted() ? Mode::noAudio : Mode::demo;
+		// a unit that has just started gets its first audio block in a moment
+		if (mode != Mode::noAudio) m_noAudioTicks = 0;
+		else if (m_noAudioTicks < kNoAudioTicks) { ++m_noAudioTicks; mode = Mode::starting; }
 		if (mode != m_mode)
 		{
 			m_mode = mode;
 			if (mode == Mode::demo) call("askFirmware", {});
 			else call("stopDemo", {});
 			if (mode == Mode::starting) call("lcdMessage", {"STARTING..."});
+			if (mode == Mode::noAudio) call("lcdMessage", {"NO AUDIO\nCHECK AUDIO SETTINGS"});
 			m_lcdSerial = 0;
 			m_ledsShown = 0xffffffff;	// the page turned its lights off: send them again
 		}
@@ -1243,6 +1258,7 @@ private:
 	juce::MemoryBlock m_l6t;					// a .l6t waiting for the unit's tone
 	bool m_loaded = false;
 	Mode m_mode = Mode::unknown;
+	int m_noAudioTicks = 0;						// how long a started unit has waited for audio
 	juce::String m_statusShown;
 	std::array<uint8_t, PodMachine::kLcdBytes> m_lcd{};
 	uint32_t m_lcdSerial = 0;
