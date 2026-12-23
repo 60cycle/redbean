@@ -189,3 +189,39 @@ Learned:
   (its opcode switch: 92 instructions of the 8051 per frame), 35 % at the calls of the DSP's handlers.
 - Per-function instruction counts of two builds: `perf record -e ibs_op/cnt_ctl=1,swfilt=1/u` (precise; the plain
   `instructions:u` event skids into the callees and gave wrong deltas).
+
+### 3. Operands decoded once for the leaf handlers (kept: -7.2 % instructions, -4.1 % cycles)
+
+Profile after experiment 2 (preset 5, `ibs_op`): the leaf handlers (`lop_*`) 41 % of the cycles, `run_simple` 20 %,
+the 8051 10.5 %, the generic handlers 8 %. The dearest handler, `lop_dm_pm<FMUL_FADD>` (92 calls per frame), runs
+about 140 host instructions a call; 42 of them only take register numbers out of the instruction word (twelve fields,
+a shift and a mask each, two of them spilled), 14 are the function's entry and exit.
+
+Hypothesis: the decoder can note these numbers once, a byte each, next to the cell; a handler then loads a byte where
+it shifted and masked. Expected: 6 to 9 % fewer instructions.
+
+Change: an array beside the program memory, 16 bytes a word, filled by `decode_fast` for the instructions that get a
+leaf handler. The bytes have a type of their own (an enumeration, not a character type), so the compiler knows that a
+register write cannot change them and loads each once. The post-modify also takes the index value the handler has
+already loaded. Every write to a program memory word already puts the decoder back in its cell, so the bytes cannot
+go stale.
+
+Against experiment 2 (`bench_ab.py --rounds 3 --reps 3 --seconds 3`, two runs for the cycles):
+
+| preset | instructions/frame | cycles/frame | ns/frame | dearest 64 frames, cycles |
+|---|---|---|---|---|
+| p06 | 83 804 -> 78 426 (-6.4 %) | 19 535 -> 18 716 (-4.2 %; -3.4 %) | -3.8 % | -3.7 % |
+| p00 | 101 486 -> 93 764 (-7.6 %) | 23 008 -> 22 021 (-4.3 %; -4.0 %) | -4.4 % | -4.2 % |
+| p17 | 111 628 -> 103 521 (-7.3 %) | 25 562 -> 24 503 (-4.2 %; -4.0 %) | -4.4 % | -4.0 % |
+| p43 | 117 675 -> 109 719 (-6.8 %) | 27 286 -> 26 312 (-3.6 %; -3.5 %) | -4.0 % | -3.6 % |
+| p05 | 135 987 -> 125 338 (-7.8 %) | 31 363 -> 29 843 (-4.9 %; -4.3 %) | -4.7 % | -4.6 % |
+| switch | 116 879 -> 109 207 (-6.6 %) | 26 913 -> 25 920 (-3.7 %; -3.2 %) | -3.5 % | -1.5 % |
+| **all** | **110 116 -> 102 154 (-7.2 %)** | **25 370 -> 24 283 (-4.3 %; -3.9 %)** | **-4.4 %** | |
+
+The first cut (plain `uint8_t` bytes, the index register read again for the post-modify) gave -5.7 % instructions
+and -3.6 % cycles; the typed bytes and the reused index the rest.
+
+Oracle: quick and full identical.
+
+Cost: 131 072 bytes more per machine (`sizeof(PodMachine)` 245 840 -> 376 912; peak RSS of the benchmark 11 228 ->
+11 468 KB). Boot of 3.2 s: 551 ms at best, 563 ms median (baseline 672 and 764 ms, measured in another session).

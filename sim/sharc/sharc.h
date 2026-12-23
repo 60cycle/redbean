@@ -201,6 +201,18 @@ private:
 	pm_cell pmem[0x2000];
 	static constexpr uint64_t PM_SIMPLE = 1ULL << 63;	// the instruction is simple, see decode_fast
 
+	// What the decoder notes for a leaf handler (the lop_*) besides the handler itself: the register numbers and the
+	// modifier it would otherwise take out of the word at every execution, one a byte (see LA_X in sharcfast.hxx).
+	// They are valid while the cell holds the leaf handler: every write to the word puts fop_decode back.
+	// (A type of its own, not a character type: the compiler then knows that writing a register does not change them.)
+	enum class leaf_arg : uint8_t {};
+	struct pm_args
+	{
+		leaf_arg a[16];
+	};
+	pm_args pm_arg[0x2000] = {};
+	const leaf_arg *args_of(const pm_cell *cell) const { return pm_arg[cell - pmem].a; }
+
 	// For run_simple: the address where the straight code it is in ends, or RUN_IRQ once an interrupt line has
 	// changed, which ends the run after the instruction that did it.
 	uint32_t m_run_end = 0;
@@ -394,7 +406,8 @@ private:
 	template <auto F> static void fop_call(adsp21062_device *d, pm_cell *cell);	// a fop_* member as a fast_op
 	static void fop_decode(adsp21062_device *d, pm_cell *cell);
 	static void fop_unimplemented(adsp21062_device *d, pm_cell *cell);
-	fast_op decode_fast(uint64_t op, bool &_simple) const;
+	fast_op decode_fast(uint64_t op, bool &_simple, pm_args &_args) const;
+	static void leaf_compute_args(pm_args &args, int k, uint32_t compute);
 	template <int K> ATTR_FORCE_INLINE void compute_k(uint32_t opcode);
 	template <int K, bool T> ATTR_FORCE_INLINE void fop_compute(uint64_t op);
 	template <int K, bool DMD, bool PMD> ATTR_FORCE_INLINE void fop_dm_pm(uint64_t op);
@@ -406,8 +419,8 @@ private:
 	ATTR_FORCE_INLINE void ram_write(uint32_t a, uint32_t v);
 	static ATTR_FORCE_INLINE bool fmul_plain(uint32_t x, uint32_t y, uint32_t &r, uint32_t &a);
 	template <bool Sub> static ATTR_FORCE_INLINE bool faddsub_plain(uint32_t x, uint32_t y, uint32_t &r, uint32_t &a);
-	template <int K> static ATTR_FORCE_INLINE bool compute_plain(sharc_internal_state &c, uint32_t opcode);
-	template <class DAG> static ATTR_FORCE_INLINE void post_modify(DAG &dag, int i, uint32_t mod);
+	template <int K> static ATTR_FORCE_INLINE bool compute_plain(sharc_internal_state &c, const leaf_arg *a);
+	template <class DAG> static ATTR_FORCE_INLINE void post_modify(DAG &dag, int i, uint32_t at, uint32_t mod);
 	template <int K> static void lop_compute(adsp21062_device *d, pm_cell *cell);
 	template <int K, bool DMD, bool PMD> static void lop_dm_pm(adsp21062_device *d, pm_cell *cell);
 	template <int K, bool POST, bool G, bool D> static void lop_dreg_dmpm(adsp21062_device *d, pm_cell *cell);

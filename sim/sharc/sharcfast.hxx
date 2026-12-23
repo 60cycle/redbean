@@ -61,7 +61,7 @@ void adsp21062_device::fop_call(adsp21062_device *d, pm_cell *cell)
 void adsp21062_device::fop_decode(adsp21062_device *d, pm_cell *cell)
 {
 	bool simple = false;
-	cell->fn = d->decode_fast(cell->word, simple);
+	cell->fn = d->decode_fast(cell->word, simple, d->pm_arg[cell - d->pmem]);
 	if (simple)
 		cell->word |= PM_SIMPLE;
 	cell->fn(d, cell);
@@ -250,11 +250,11 @@ ATTR_FORCE_INLINE void adsp21062_device::ram_write(uint32_t a, uint32_t v)
 	}
 }
 
-// I += modifier, wrapped into the circular buffer [B, B+L) when L is set (UPDATE_CIRCULAR_BUFFER_*)
+// I += modifier, wrapped into the circular buffer [B, B+L) when L is set (UPDATE_CIRCULAR_BUFFER_*). at: what I holds.
 template <class DAG>
-ATTR_FORCE_INLINE void adsp21062_device::post_modify(DAG &dag, int i, uint32_t mod)
+ATTR_FORCE_INLINE void adsp21062_device::post_modify(DAG &dag, int i, uint32_t at, uint32_t mod)
 {
-	uint32_t v = dag.i[i] + mod;
+	uint32_t v = at + mod;
 	if (const uint32_t l = dag.l[i]; l != 0)
 	{
 		const uint32_t b = dag.b[i];
@@ -297,42 +297,68 @@ ATTR_FORCE_INLINE bool adsp21062_device::faddsub_plain(uint32_t x, uint32_t y, u
 	return true;
 }
 
+// What a leaf handler gets from the decoder in place of the word (pm_args), one number a byte:
+// [0] to [5]  the compute operation's registers: for a multiplication with an addition or subtraction the
+//             multiplier's two, the adder's two, then where the product and the sum go; for the others x, y and,
+//             in [4], the result
+// [6] to [8]  a memory access: the data register, the index register and the modify register (or the modifier
+//             itself, signed); for a move between data registers its source and destination
+// [9] to [11] the same for the second memory access (the one to DM when there are two)
+enum { LA_X = 0, LA_Y, LA_XA, LA_YA, LA_N, LA_NA, LA_REG, LA_I, LA_M, LA_REG2, LA_I2, LA_M2 };
+
+// one of them, as a number
+#define LA(a, n) unsigned(uint8_t((a)[n]))
+
+void adsp21062_device::leaf_compute_args(pm_args &args, int k, uint32_t compute)
+{
+	const auto set = [&args](int n, unsigned v) { args.a[n] = leaf_arg(v); };
+	if (k == CK_FMUL_FADD || k == CK_FMUL_FSUB)
+	{
+		set(LA_X, (compute >> 6) & 0x3);
+		set(LA_Y, ((compute >> 4) & 0x3) + 4);
+		set(LA_XA, ((compute >> 2) & 0x3) + 8);
+		set(LA_YA, (compute & 0x3) + 12);
+		set(LA_N, (compute >> 12) & 0xf);
+		set(LA_NA, (compute >> 8) & 0xf);
+	}
+	else
+	{
+		set(LA_X, (compute >> 4) & 0xf);
+		set(LA_Y, compute & 0xf);
+		set(LA_N, (compute >> 8) & 0xf);
+	}
+}
+
 // The compute operation of kind K (not CK_OTHER), done only if it is plain: false means the core is untouched
 template <int K>
-ATTR_FORCE_INLINE bool adsp21062_device::compute_plain(sharc_internal_state &c, uint32_t opcode)
+ATTR_FORCE_INLINE bool adsp21062_device::compute_plain(sharc_internal_state &c, const leaf_arg *a)
 {
 	if (K == CK_FMUL_FADD || K == CK_FMUL_FSUB)
 	{
-		int const fm = (opcode >> 12) & 0xf;
-		int const fa = (opcode >> 8) & 0xf;
-		int const fxm = (opcode >> 6) & 0x3;
-		int const fym = ((opcode >> 4) & 0x3) + 4;
-		int const fxa = ((opcode >> 2) & 0x3) + 8;
-		int const fya = (opcode & 0x3) + 12;
-		uint32_t a = 0, r_mul, r_alu;
-		if (!fmul_plain(uint32_t(c.r[fxm].r), uint32_t(c.r[fym].r), r_mul, a))
+		uint32_t f = 0, r_mul, r_alu;
+		if (!fmul_plain(uint32_t(c.r[LA(a, LA_X)].r), uint32_t(c.r[LA(a, LA_Y)].r), r_mul, f))
 			return false;
-		if (!faddsub_plain<K == CK_FMUL_FSUB>(uint32_t(c.r[fxa].r), uint32_t(c.r[fya].r), r_alu, a))
+		if (!faddsub_plain<K == CK_FMUL_FSUB>(uint32_t(c.r[LA(a, LA_XA)].r), uint32_t(c.r[LA(a, LA_YA)].r), r_alu, f))
 			return false;
-		c.astat = (c.astat & ~(MN | MV | MU | MI | AZ | AN | AV | AC | AS | AI)) | a;
-		c.r[fm].r = int32_t(r_mul);
-		c.r[fa].r = int32_t(r_alu);
+		c.astat = (c.astat & ~(MN | MV | MU | MI | AZ | AN | AV | AC | AS | AI)) | f;
+		c.r[LA(a, LA_N)].r = int32_t(r_mul);
+		c.r[LA(a, LA_NA)].r = int32_t(r_alu);
 	}
 	else if (K == CK_FADD || K == CK_FSUB)
 	{
-		uint32_t a = 0, r;
-		if (!faddsub_plain<K == CK_FSUB>(uint32_t(c.r[(opcode >> 4) & 0xf].r), uint32_t(c.r[opcode & 0xf].r), r, a))
+		uint32_t f = 0, r;
+		if (!faddsub_plain<K == CK_FSUB>(uint32_t(c.r[LA(a, LA_X)].r), uint32_t(c.r[LA(a, LA_Y)].r), r, f))
 			return false;
-		c.astat = (c.astat & ~(AZ | AN | AV | AC | AS | AI)) | a;
-		c.r[(opcode >> 8) & 0xf].r = int32_t(r);
+		c.astat = (c.astat & ~(AZ | AN | AV | AC | AS | AI)) | f;
+		c.r[LA(a, LA_N)].r = int32_t(r);
 	}
 	else if (K == CK_FMUL)
 	{
-		uint32_t a = 0, r;
-		if (!fmul_plain(uint32_t(c.r[(opcode >> 4) & 0xf].r), uint32_t(c.r[opcode & 0xf].r), r, a))
+		uint32_t f = 0, r;
+		if (!fmul_plain(uint32_t(c.r[LA(a, LA_X)].r), uint32_t(c.r[LA(a, LA_Y)].r), r, f))
 			return false;
-		c.astat = (c.astat & ~(MN | MV | MU | MI)) | a;
-		c.r[(opcode >> 8) & 0xf].r = int32_t(r);
+		c.astat = (c.astat & ~(MN | MV | MU | MI)) | f;
+		c.r[LA(a, LA_N)].r = int32_t(r);
 	}
 	return true;
 }
@@ -342,7 +368,7 @@ template <int K>
 void adsp21062_device::lop_compute(adsp21062_device *d, pm_cell *cell)
 {
 	const uint64_t op = cell->word;
-	if (!compute_plain<K>(*d->m_core, op_get_compute(op)))
+	if (!compute_plain<K>(*d->m_core, d->args_of(cell)))
 		LOP_BAIL();
 }
 
@@ -352,32 +378,28 @@ void adsp21062_device::lop_dm_pm(adsp21062_device *d, pm_cell *cell)
 {
 	sharc_internal_state &c = *d->m_core;
 	const uint64_t op = cell->word;
-	int const pm_dreg = (op >> 23) & 0xf;
-	int const pmm = op_get_pmm(op);
-	int const pmi = op_get_pmi(op);
-	int const dm_dreg = (op >> 33) & 0xf;
-	int const dmm = op_get_dmm(op);
-	int const dmi = op_get_dmi(op);
+	const leaf_arg *const la = d->args_of(cell);
+	const unsigned pmi = LA(la, LA_I), dmi = LA(la, LA_I2);
 
 	const uint32_t pa = c.dag2.i[pmi], da = c.dag1.i[dmi];
 	if (!ram_addr(pa) || !ram_addr(da) || (PMD && pa < d->watch_hi && pa >= d->watch_lo) || (DMD && da < d->watch_hi && da >= d->watch_lo)) [[unlikely]]
 		LOP_BAIL();
-	uint32_t const parallel_pm_dreg = uint32_t(c.r[pm_dreg].r);
-	uint32_t const parallel_dm_dreg = uint32_t(c.r[dm_dreg].r);
-	if (!compute_plain<K>(c, op_get_compute(op))) [[unlikely]]
+	uint32_t const parallel_pm_dreg = PMD ? uint32_t(c.r[LA(la, LA_REG)].r) : 0;
+	uint32_t const parallel_dm_dreg = DMD ? uint32_t(c.r[LA(la, LA_REG2)].r) : 0;
+	if (!compute_plain<K>(c, la)) [[unlikely]]
 		LOP_BAIL();
 
 	if (PMD)        // dreg -> PM
 		d->ram_write(pa, parallel_pm_dreg);
 	else            // PM -> dreg
-		c.r[pm_dreg].r = int32_t(d->ram_read(pa));
-	post_modify(c.dag2, pmi, c.dag2.m[pmm]);
+		c.r[LA(la, LA_REG)].r = int32_t(d->ram_read(pa));
+	post_modify(c.dag2, pmi, pa, c.dag2.m[LA(la, LA_M)]);
 
 	if (DMD)        // dreg -> DM
 		d->ram_write(da, parallel_dm_dreg);
 	else            // DM -> dreg
-		c.r[dm_dreg].r = int32_t(d->ram_read(da));
-	post_modify(c.dag1, dmi, c.dag1.m[dmm]);
+		c.r[LA(la, LA_REG2)].r = int32_t(d->ram_read(da));
+	post_modify(c.dag1, dmi, da, c.dag1.m[LA(la, LA_M2)]);
 }
 
 /* compute / dreg <-> DM|PM, pre- or post-modify, always executed (sharcop_compute_ureg_dmpm_premod / _postmod) */
@@ -386,25 +408,25 @@ void adsp21062_device::lop_dreg_dmpm(adsp21062_device *d, pm_cell *cell)
 {
 	sharc_internal_state &c = *d->m_core;
 	const uint64_t op = cell->word;
-	int const i = (op >> 41) & 0x7;
-	int const m = (op >> 38) & 0x7;
-	int const dreg = (op >> 23) & 0xf;
+	const leaf_arg *const la = d->args_of(cell);
+	const unsigned i = LA(la, LA_I);
 
 	sharc_internal_state::SHARC_DAG &dag = G ? c.dag2 : c.dag1;
-	const uint32_t mod = dag.m[m];
-	const uint32_t a = POST ? dag.i[i] : dag.i[i] + mod;
+	const uint32_t mod = dag.m[LA(la, LA_M)];
+	const uint32_t at = dag.i[i];
+	const uint32_t a = POST ? at : at + mod;
 	if (!ram_addr(a) || (D && a < d->watch_hi && a >= d->watch_lo)) [[unlikely]]
 		LOP_BAIL();
-	uint32_t const parallel_dreg = uint32_t(c.r[dreg].r);
-	if (!compute_plain<K>(c, op_get_compute(op))) [[unlikely]]
+	uint32_t const parallel_dreg = D ? uint32_t(c.r[LA(la, LA_REG)].r) : 0;
+	if (!compute_plain<K>(c, la)) [[unlikely]]
 		LOP_BAIL();
 
 	if (D)
 		d->ram_write(a, parallel_dreg);
 	else
-		c.r[dreg].r = int32_t(d->ram_read(a));
+		c.r[LA(la, LA_REG)].r = int32_t(d->ram_read(a));
 	if (POST)
-		post_modify(dag, i, mod);
+		post_modify(dag, i, at, mod);
 }
 
 /* compute / dreg <-> DM|PM, immediate modify, always executed (sharcop_compute_*_immmod) */
@@ -413,24 +435,25 @@ void adsp21062_device::lop_immmod(adsp21062_device *d, pm_cell *cell)
 {
 	sharc_internal_state &c = *d->m_core;
 	const uint64_t op = cell->word;
-	int const dreg = (op >> 23) & 0xf;
-	int const i = (op >> 41) & 0x7;
-	uint32_t const mod = uint32_t(op_get_reladdr(op));
+	const leaf_arg *const la = d->args_of(cell);
+	const unsigned i = LA(la, LA_I);
+	uint32_t const mod = uint32_t(int32_t(int8_t(LA(la, LA_M))));
 
 	sharc_internal_state::SHARC_DAG &dag = PM ? c.dag2 : c.dag1;
-	const uint32_t a = U ? dag.i[i] : dag.i[i] + mod;
+	const uint32_t at = dag.i[i];
+	const uint32_t a = U ? at : at + mod;
 	if (!ram_addr(a) || (WR && a < d->watch_hi && a >= d->watch_lo)) [[unlikely]]
 		LOP_BAIL();
-	uint32_t const parallel_dreg = uint32_t(c.r[dreg].r);
-	if (!compute_plain<K>(c, op_get_compute(op))) [[unlikely]]
+	uint32_t const parallel_dreg = WR ? uint32_t(c.r[LA(la, LA_REG)].r) : 0;
+	if (!compute_plain<K>(c, la)) [[unlikely]]
 		LOP_BAIL();
 
 	if (WR)
 		d->ram_write(a, parallel_dreg);
 	else
-		c.r[dreg].r = int32_t(d->ram_read(a));
+		c.r[LA(la, LA_REG)].r = int32_t(d->ram_read(a));
 	if (U)      /* post-modify with update */
-		post_modify(dag, i, mod);
+		post_modify(dag, i, at, mod);
 }
 
 /* compute / dreg -> dreg, always executed (sharcop_compute_ureg_to_ureg) */
@@ -439,13 +462,15 @@ void adsp21062_device::lop_dreg2dreg(adsp21062_device *d, pm_cell *cell)
 {
 	sharc_internal_state &c = *d->m_core;
 	const uint64_t op = cell->word;
-	uint32_t const parallel_dreg = uint32_t(c.r[op_get_ureg_src(op)].r);
-	if (!compute_plain<K>(c, op_get_compute(op))) [[unlikely]]
+	const leaf_arg *const la = d->args_of(cell);
+	uint32_t const parallel_dreg = uint32_t(c.r[LA(la, LA_REG)].r);
+	if (!compute_plain<K>(c, la)) [[unlikely]]
 		LOP_BAIL();
-	c.r[op_get_ureg_dst(op)].r = int32_t(parallel_dreg);
+	c.r[LA(la, LA_I)].r = int32_t(parallel_dreg);
 }
 
 #undef LOP_BAIL
+#undef LA
 
 #define FOP(...) &adsp21062_device::fop_call<&adsp21062_device::__VA_ARGS__>
 #define LOP(...) &adsp21062_device::__VA_ARGS__
@@ -461,8 +486,9 @@ static constexpr bool plain_ureg(unsigned ureg) { return ureg < 0x50; }
 // The handler for an instruction. _simple: it only computes and moves data. It cannot branch, touch the loop or PC
 // stacks, the interrupt state or MODE1, or stop the core, so run() can execute it without its per-instruction checks.
 // (It can still change an interrupt line, by what it reads or writes outside the core: see irq_changed.)
-adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simple) const
+adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simple, pm_args &_args) const
 {
+	const auto la = [&_args](int n, unsigned v) { _args.a[n] = leaf_arg(uint8_t(v)); };
 	const unsigned top = unsigned(op >> 32) & 0xff80;	// as the opcode table has it: the top 9 bits of the instruction
 	const int k = compute_kind(op_get_compute(op));
 	const bool always = op_get_cond(op) == 0x1f;
@@ -477,7 +503,16 @@ adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simp
 		static const fast_op leaf[CK_OTHER][2][2] = LOP_EACH_K(X);
 #undef X
 		_simple = true;
-		return k != CK_OTHER ? leaf[k][(op >> 44) & 1][(op >> 37) & 1] : t[k][(op >> 44) & 1][(op >> 37) & 1];
+		if (k == CK_OTHER)
+			return t[k][(op >> 44) & 1][(op >> 37) & 1];
+		leaf_compute_args(_args, k, op_get_compute(op));
+		la(LA_REG, (op >> 23) & 0xf);
+		la(LA_I, op_get_pmi(op));
+		la(LA_M, op_get_pmm(op));
+		la(LA_REG2, (op >> 33) & 0xf);
+		la(LA_I2, op_get_dmi(op));
+		la(LA_M2, op_get_dmm(op));
+		return leaf[k][(op >> 44) & 1][(op >> 37) & 1];
 	}
 	if ((top & 0xff00) == 0x0100)	// compute
 	{
@@ -488,7 +523,10 @@ adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simp
 		static const fast_op leaf[CK_OTHER] = LOP_EACH_K(X);
 #undef X
 		_simple = true;
-		return always && k != CK_OTHER ? leaf[k] : t[k][always];
+		if (!always || k == CK_OTHER)
+			return t[k][always];
+		leaf_compute_args(_args, k, op_get_compute(op));
+		return leaf[k];
 	}
 	if ((top & 0xe000) == 0x4000)	// compute, ureg <-> DM|PM, register modify
 	{
@@ -504,7 +542,13 @@ adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simp
 		if (!always)
 			return old;
 		if (k != CK_OTHER && ureg < 0x10)
+		{
+			leaf_compute_args(_args, k, op_get_compute(op));
+			la(LA_REG, ureg);
+			la(LA_I, (op >> 41) & 0x7);
+			la(LA_M, (op >> 38) & 0x7);
 			return leaf[k][(top >> 12) & 1][(op >> 32) & 1][store];
+		}
 		return t[k][(top >> 12) & 1][(op >> 32) & 1][store][ureg < 0x10];
 	}
 	if ((top & 0xf000) == 0x6000)	// compute, dreg <-> DM|PM, immediate modify
@@ -518,7 +562,13 @@ adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simp
 		_simple = true;
 		if (!always)
 			return old;
-		return k != CK_OTHER ? leaf[k][(top >> 8) & 1][(top >> 7) & 1][(op >> 38) & 1] : t[k][(top >> 8) & 1][(top >> 7) & 1][(op >> 38) & 1];
+		if (k == CK_OTHER)
+			return t[k][(top >> 8) & 1][(top >> 7) & 1][(op >> 38) & 1];
+		leaf_compute_args(_args, k, op_get_compute(op));
+		la(LA_REG, (op >> 23) & 0xf);
+		la(LA_I, (op >> 41) & 0x7);
+		la(LA_M, unsigned(op_get_reladdr(op)));
+		return leaf[k][(top >> 8) & 1][(top >> 7) & 1][(op >> 38) & 1];
 	}
 	if ((top & 0xf000) == 0x7000)	// compute, ureg -> ureg
 	{
@@ -532,7 +582,12 @@ adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simp
 		_simple = plain_ureg(op_get_ureg_dst(op));
 		if (op_get_cond_ureg(op) != 0x1f)
 			return old;
-		return k != CK_OTHER && sd && dd ? leaf[k] : t[k][sd][dd];
+		if (k == CK_OTHER || !sd || !dd)
+			return t[k][sd][dd];
+		leaf_compute_args(_args, k, op_get_compute(op));
+		la(LA_REG, op_get_ureg_src(op));
+		la(LA_I, op_get_ureg_dst(op));
+		return leaf[k];
 	}
 
 	// the forms without a handler of their own: which of them are simple
