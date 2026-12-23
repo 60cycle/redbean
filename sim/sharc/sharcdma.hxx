@@ -167,6 +167,7 @@ void adsp21062_device::dma_run_cycle(int channel)
 				if (m_core->imask & (1 << (channel + 10)))
 				{
 					m_core->irq_pending |= 1 << (channel + 10);
+					irq_changed();
 				}
 			}
 
@@ -250,6 +251,7 @@ void adsp21062_device::dma_op(int channel)
 		if (m_core->imask & (1 << (channel+10)))
 		{
 			m_core->irq_pending |= 1 << (channel+10);
+			irq_changed();
 		}
 	}
 
@@ -332,6 +334,7 @@ void adsp21062_device::sharc_dma_callback(int param)
 	if (m_core->imask & (1 << (channel+10)))
 	{
 		m_core->irq_pending |= 1 << (channel+10);
+		irq_changed();
 	}
 
 	dma_op(channel);

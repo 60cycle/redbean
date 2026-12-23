@@ -188,8 +188,10 @@ void adsp21062_device::reset(uint32_t pc)
 
 void adsp21062_device::set_irq_line(int bit, bool state)
 {
+	const int32_t pending = m_core->irq_pending;
 	if (state) m_core->irq_pending |= 1u << bit;
 	else m_core->irq_pending &= ~(1u << bit);
+	if (m_core->irq_pending != pending) irq_changed();
 }
 
 void adsp21062_device::set_flag_input(int flag_num, int state) { m_core->flag[flag_num] = state ? 1 : 0; }
@@ -232,61 +234,93 @@ void adsp21062_device::fop_unimplemented(adsp21062_device *d, pm_cell *cell)
 // checks are made once per run. A run ends before the idle address, at anything that is not simple and as soon as an
 // interrupt line changes. A counter loop's end is handled here, so that short loops stay in the run. False if not
 // even one instruction was simple.
+//
+// ASTAT as it was before each instruction goes into m_run_astat, one after the other, so that the last three are
+// there at the end whatever ended the run.
 bool adsp21062_device::run_simple()
 {
 	sharc_internal_state &c = *m_core;
-	const uint32_t pending = uint32_t(c.irq_pending);
-	const uint32_t budget = uint32_t(c.icount);
+	m_run_astat[0] = c.astat_old_old_old;
+	m_run_astat[1] = c.astat_old_old;
+	m_run_astat[2] = c.astat_old;
+	uint32_t i = 3;	// where ASTAT before the next instruction goes
+	const uint32_t i_end = 3 + std::min(uint32_t(c.icount), RUN_MAX);	// room for the instructions before it
 	uint32_t at = c.daddr;	// the next instruction
-	uint32_t m = 0;			// instructions done
-	// ASTAT as it was before each of the last three instructions, the newest at (m - 1) & 3
-	uint32_t before[4] = { 0, c.astat_old_old_old, c.astat_old_old, c.astat_old };
-	for (;;)
+	m_run_end = at;	// not RUN_IRQ
+
+	// Straight code from 'cell', the instruction at 'at': up to m_run_end if nothing ends the run before. The cell
+	// after the last one executed.
+	const auto straight = [&](pm_cell *cell) -> pm_cell *
+	{
+		do
+		{
+			if (!(cell->word & PM_SIMPLE)) break;
+			m_run_astat[i++] = c.astat;
+			c.pc = at++;
+			cell->fn(this, cell);
+			++cell;
+		} while (at < m_run_end);
+		return cell;
+	};
+
+	for (bool more = true; more; )
 	{
 		const uint32_t o = at - 0x8000;
 		if (o >= 0x2000) break;
 		// straight ahead, up to the idle address or the loop end
-		uint32_t n = std::min(budget - m, 0x2000 - o);
+		uint32_t n = std::min(i_end - i, 0x2000 - o);
 		if (const uint32_t d = idle_pc - at; d < n) n = d;
 		if (const uint32_t d = c.laddr.addr - at; d < n) n = d;
 		pm_cell *cell = &pmem[o];
-		uint32_t k = 0;
-		while (k < n && (cell->word & PM_SIMPLE))
+		if (n != 0)
 		{
-			before[(m + k) & 3] = c.astat;
-			c.pc = at + k;
-			cell->fn(this, cell);
-			++k;
-			++cell;
-			if (uint32_t(c.irq_pending) != pending) break;
+			m_run_end = at + n;
+			cell = straight(cell);
+			if (at != m_run_end) break;
 		}
-		m += k;
-		at += k;
-		// the last instruction of a counter loop: count, then leave the loop or go back to its top
-		if (k != n || m == budget || uint32_t(c.irq_pending) != pending || at != c.laddr.addr || at == idle_pc ||
-			(c.stky & LSEM) || c.laddr.loop_type == 0 || !(cell->word & PM_SIMPLE))
+
+		// the last instruction of a counter loop, which 'cell' is: count, then leave the loop or go back to its top
+		if (i == i_end || at != c.laddr.addr || at == idle_pc || (c.stky & LSEM) || c.laddr.loop_type == 0 ||
+			at - 0x8000 >= 0x2000)
 			break;
-		before[m & 3] = c.astat;
-		if (--c.curlcntr == 0)
+		// From the top the same stretch leads here again, if the top is before this and the idle address not in
+		// between. Then all of the above holds for the passes that follow as well, as nothing a simple instruction
+		// does changes the loop or the stacks. What is left to check is that a whole pass fits, and that the
+		// instructions are still simple: they may write over each other.
+		const uint32_t top = TOP_PC(), len = at - top;	// len: the instructions of a pass, without the last one
+		const bool again = top - 0x8000 < 0x2000 && top < at && idle_pc - top > len && len < i_end;
+		const uint32_t i_again = again ? i_end - len : 0;	// a whole pass fits while i is below it
+		m_run_end = at;
+		for (;;)
 		{
-			POP_LOOP();
-			POP_PC();
-			c.pc = at++;
+			if (!(cell->word & PM_SIMPLE)) { more = false; break; }
+			m_run_astat[i++] = c.astat;
+			if (--c.curlcntr == 0)
+			{
+				POP_LOOP();
+				POP_PC();
+				c.pc = at++;
+				cell->fn(this, cell);
+				more = m_run_end != RUN_IRQ;
+				break;
+			}
+			c.pc = at = top;	// as CHANGE_PC() leaves it: the instruction runs with the loop top as its pc
+			cell->fn(this, cell);
+			if (m_run_end == RUN_IRQ) { more = false; break; }
+			if (i >= i_again) break;
+			cell = straight(cell - len);
+			if (at != m_run_end) { more = false; break; }
 		}
-		else
-			c.pc = at = TOP_PC();	// as CHANGE_PC() leaves it: the instruction runs with the loop top as its pc
-		cell->fn(this, cell);
-		++m;
-		if (uint32_t(c.irq_pending) != pending) break;
 	}
+	const uint32_t m = i - 3;
 	if (m == 0)
 		return false;
 	c.daddr = at;
 	c.faddr = at + 1;
 	c.nfaddr = at + 2;
-	c.astat_old = before[(m - 1) & 3];
-	c.astat_old_old = before[(m - 2) & 3];
-	c.astat_old_old_old = before[(m - 3) & 3];
+	c.astat_old = m_run_astat[i - 1];
+	c.astat_old_old = m_run_astat[i - 2];
+	c.astat_old_old_old = m_run_astat[i - 3];
 	c.icount -= int(m);
 	if (c.irq_pending != 0) check_interrupts();
 	return true;

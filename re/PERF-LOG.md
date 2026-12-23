@@ -119,3 +119,73 @@ Boot (`boot 7`): load 0.29 ms; the 3.2 s of frames the plugin runs before audio 
 Each entry: the hypothesis and its expected gain, what was changed, the numbers, kept or reverted. Changes against the
 build before them unless stated.
 
+### 1. Build flags: PGO, `-O2`, the distribution's hardening (nothing changed)
+
+Hypothesis: the shipping flags leave something on the table; PGO in particular should help an interpreter (10 %?).
+Three builds of the baseline source against the shipping flags (`bench_ab.py --rounds 2 --reps 3 --seconds 3`, all
+presets; the base took 26 380 cycles per frame in that session):
+
+| build | instructions | cycles |
+|---|---|---|
+| PGO (`-fprofile-generate` / `-fprofile-use`, trained on `bench 1 2`) | -0.17 % | -2.10 % |
+| `-O2` in place of `-O3` | -1.04 % | -1.69 % |
+| `-fno-stack-protector -fcf-protection=none` | -2.56 % | -2.84 % |
+
+- PGO: small, and it cannot be trained where the releases are built (the firmware is not in the repository, three
+  compilers). Not adopted.
+- `-O2`: about twice the noise, and as likely code layout as anything else. Not adopted.
+- The hardening is not in the project's flags: Ubuntu's GCC turns it on by default (a stack canary in every function
+  with an array on its stack, `endbr64` at the start of every function that can be called indirectly, which is every
+  handler). Turning it off is a decision about the build's security, not taken here. What it costs can be had back in
+  the code where a hot function only has a canary because of a small array: experiment 2 removed the one in the
+  dispatch loop.
+
+### 2. The DSP's dispatch loop (kept: -7.1 % instructions, -3.4 % cycles)
+
+Hypothesis: `run_simple()` is the largest share (20 % of the cycles) and pure overhead: 19 host instructions per DSP
+instruction, and at every pass of a counter loop about 60 more to work out again how far the run may go. Expected:
+8 % fewer instructions.
+
+Per frame on preset 5 (an instrumented build): 32 runs, 886 instructions in straight code, 187 loop-end
+instructions, 31 runs ended early by an instruction that is not simple, 34 instructions outside the runs.
+
+What was tried, on preset 5 (`play 5 3`, 146 723 instructions per frame before):
+
+| variant | instructions/frame | |
+|---|---|---|
+| handlers return the next cell, loop unrolled four times | 148 120 (+0.95 %) | the loop got 9 k cheaper, the handlers as much dearer |
+| the same, ASTAT history in a buffer, interrupt change through a member | 149 967 (+2.2 %) | |
+| the same, later passes of a counter loop without the checks | 140 398 (-4.3 %) | handlers still 3.9 k dearer: a returned value costs every generic handler its tail call |
+| handlers as before; an instruction that is not simple has a stub in its cell that ends the run | 136 848 (-6.7 %) | cycles only -1.55 %: 29 more mispredicted indirect calls per frame (58 -> 87), one per run that ends at such an instruction |
+| handlers as before, the flag tested in the loop as it was (kept) | 135 986 (-7.3 %) | mispredictions as before (66 against 67 in the same session) |
+
+Kept, against the baseline (`bench_ab.py --rounds 3 --reps 3 --seconds 3`):
+
+| preset | instructions/frame | cycles/frame | ns/frame | dearest 64 frames, cycles |
+|---|---|---|---|---|
+| p06 | 89 420 -> 83 804 (-6.3 %) | 20 122 -> 19 502 (-3.1 %) | -3.2 % | -2.6 % |
+| p00 | 109 411 -> 101 486 (-7.2 %) | 23 995 -> 22 993 (-4.2 %) | -4.6 % | -3.5 % |
+| p17 | 120 254 -> 111 628 (-7.2 %) | 26 583 -> 25 555 (-3.9 %) | -4.1 % | -3.5 % |
+| p43 | 126 596 -> 117 674 (-7.0 %) | 28 232 -> 27 343 (-3.2 %) | -3.4 % | -3.2 % |
+| p05 | 146 724 -> 135 987 (-7.3 %) | 32 297 -> 31 325 (-3.0 %) | -3.9 % | -2.4 % |
+| switch | 126 285 -> 116 879 (-7.5 %) | 27 933 -> 26 884 (-3.8 %) | -4.6 % | -5.9 % |
+| **all** | **118 481 -> 110 116 (-7.1 %)** | **26 248 -> 25 344 (-3.4 %)** | **-3.9 %** | |
+
+Oracle: quick and full identical.
+
+What changed: the passes of a counter loop after the first go on in a short loop of their own (nothing a simple
+instruction does can change the loop, so only the room for a whole pass and the simple flags are checked again); ASTAT
+before each instruction goes into a buffer, one after the other, instead of a ring on the stack (which also had
+given the function a stack canary); a change of an interrupt line ends the run through one member (`m_run_end`)
+instead of a comparison after every instruction. A run is now at most 256 instructions long: a longer one is two.
+
+Learned:
+- The instructions removed here were cheap ones: 7.1 % fewer instructions gave 3.4 % fewer cycles. `perf stat -M
+  PipelineL1` on the baseline: 64 % retiring, 13 % front end, 7 % back end, 2 % bad speculation, the rest lost to the
+  other hardware thread (not kept idle in that run). So the number of instructions is still what costs, but not all
+  instructions cost the same.
+- A mispredicted branch costs about as much as 90 instructions. The baseline has 55 to 58 per frame (40 indirect,
+  18 conditional); by where they are (`perf record -j any,u -e ex_ret_brn_misp:u`): 45 % inside `mcs51::Cpu::step()`
+  (its opcode switch: 92 instructions of the 8051 per frame), 35 % at the calls of the DSP's handlers.
+- Per-function instruction counts of two builds: `perf record -e ibs_op/cnt_ctl=1,swfilt=1/u` (precise; the plain
+  `instructions:u` event skids into the callees and gave wrong deltas).

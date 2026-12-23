@@ -460,6 +460,7 @@ static constexpr bool plain_ureg(unsigned ureg) { return ureg < 0x50; }
 
 // The handler for an instruction. _simple: it only computes and moves data. It cannot branch, touch the loop or PC
 // stacks, the interrupt state or MODE1, or stop the core, so run() can execute it without its per-instruction checks.
+// (It can still change an interrupt line, by what it reads or writes outside the core: see irq_changed.)
 adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simple) const
 {
 	const unsigned top = unsigned(op >> 32) & 0xff80;	// as the opcode table has it: the top 9 bits of the instruction

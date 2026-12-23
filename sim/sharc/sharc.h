@@ -201,6 +201,13 @@ private:
 	pm_cell pmem[0x2000];
 	static constexpr uint64_t PM_SIMPLE = 1ULL << 63;	// the instruction is simple, see decode_fast
 
+	// For run_simple: the address where the straight code it is in ends, or RUN_IRQ once an interrupt line has
+	// changed, which ends the run after the instruction that did it.
+	uint32_t m_run_end = 0;
+	static constexpr uint32_t RUN_IRQ = 0;
+	static constexpr uint32_t RUN_MAX = 256;	// the most instructions in one run
+	uint32_t m_run_astat[3 + RUN_MAX];			// ASTAT as it was before each instruction of a run, after the three before it
+
 
 	union SHARC_REG
 	{
@@ -326,6 +333,7 @@ private:
 	ATTR_NOINLINE void COMPUTE(uint32_t opcode);
 	ATTR_FORCE_INLINE void compute_fast(uint32_t opcode);	// the float multiply/add forms inline, the rest in COMPUTE
 	void check_interrupts();
+	void irq_changed() { m_run_end = RUN_IRQ; }	// for everything that changes irq_pending while instructions execute
 	void PUSH_PC();
 	uint32_t POP_PC();
 	uint32_t TOP_PC();
