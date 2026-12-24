@@ -307,3 +307,39 @@ Oracle: quick and full identical. Boot of 3.2 s: 543 ms at best.
 
 Left as they are (together 8 accesses a frame): the same addresses reached from the generic handlers and from
 MAME's `ureg = DM(imm, I)` handler.
+
+### 6. Calls, returns and loop starts inside the runs (reverted: -2.1 % instructions, cycles unchanged)
+
+Profile after experiment 5 (preset 5): `run_simple` 23 % of the cycles. About 36 times a frame a run ends at an
+instruction that is not simple (13 `DO UNTIL` of counter loops, 8 calls, 7.5 returns, 4.7 jumps), which costs the
+end of the run, one turn of `run()` and the start of the next run: about 100 host instructions more than the
+instruction itself (measured below).
+
+Hypothesis: `DO UNTIL` with a counter, calls and returns change only the next address, the two stacks and the loop
+registers, all of which `run_simple` can read again; doing them inside the run saves 2 % of the instructions and,
+at the usual yield, 1 % of the cycles.
+
+Change (three steps, each with the quick oracle identical): a flag for these instructions, set by the decoder;
+`run_simple` executes one with the pipeline registers as `run()` would have them and goes on from where the core
+then is (a delayed branch ends the run); the later passes of a counter loop no longer end the run at one. Runs per
+frame on preset 5 went from 32 to 20 with the first two steps (and 6.7 slow instructions were left).
+
+Against experiment 5 (`bench_ab.py`, 5 and 6 rounds; load average 8 to 30):
+
+| | instructions/frame (all) | cycles/frame (all) | per preset, cycles |
+|---|---|---|---|
+| loop starts only | 93 515 -> 92 376 (-1.2 %) | | +0.2 % to +1.0 % |
+| with calls, returns and the later passes | 93 515 -> 91 549 (-2.1 %) | 22 582 -> 22 528 (-0.24 %) | -1.1 % to +0.1 %; second run -0.5 % to +0.4 % |
+
+Not outside the noise in two runs: reverted. The instructions that went away (ending and starting a run) are
+straight code without branches that could be mispredicted; the processor did them beside the rest.
+
+Probe, in a scratch copy only (it is not exact): is the status register, which every compute instruction reads,
+changes and writes back, a chain that bounds the time? With the leaf handlers writing ASTAT without reading it
+(audio still identical, so the same work): 1.7 % fewer instructions, 1.2 % fewer cycles. No: the time follows the
+instructions there, and the chain is not what limits.
+
+Learned: how much time an instruction cut gives depends on what is cut. So far: bookkeeping in the dispatch loop
+0.5 % of cycles per 1 % of instructions (experiment 2), operand extraction 0.6 (3), a switch with an indirect jump
+and register saves 0.8 (4), a path with a `std::function` call and range checks 0.8 (5), straight-line entry and
+exit code 0.1 (6).
