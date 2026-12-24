@@ -26,3 +26,6 @@ re/NOTES.private.md
 manuals/
 images/
 tools/l6mod.py
+
+# local secrets
+.env

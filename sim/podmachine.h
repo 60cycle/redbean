@@ -24,9 +24,11 @@ public:
 	// of MIDI controller cc
 	static constexpr size_t kToneBytes = 160;
 
-	// The 1 MB flash image, as unpacked from the update file. False (and error() says why) if it does not look like one.
+	// The flash image, as unpacked from the update file (PODxt 3.01 1 MB or Bass PODxt 1.04 512 KB).
+	// False (and error() says why) if it does not look like one.
 	bool load(const std::vector<uint8_t>& _flash);
 	const std::string& error() const { return m_error; }
+	bool isBass() const { return m_bass; }
 
 	// one frame: the guitar input (mono: _inR is ignored), stereo out, full scale = +-1
 	void frame(float _inL, float _inR, float& _outL, float& _outR);
@@ -49,7 +51,8 @@ public:
 	// on the link, and handed to onTone.
 	void loadTone(const uint8_t* _tone)
 	{
-		std::array<uint8_t, 7 + kToneBytes + 1> m{0xF0, 0x00, 0x01, 0x0C, 0x03, 0x74, 0x02};
+		// PODxt 3.01 and Bass PODxt 1.04 take different edit-buffer dump sub-commands (02 and 06)
+		std::array<uint8_t, 7 + kToneBytes + 1> m{0xF0, 0x00, 0x01, 0x0C, 0x03, 0x74, uint8_t(m_bass ? 0x06 : 0x02)};
 		std::copy(_tone, _tone + kToneBytes, m.begin() + 7);
 		m.back() = 0xF7;
 		midiMessage(m.data(), m.size());
@@ -115,6 +118,7 @@ private:
 	PodDsp m_dsp;
 	std::unique_ptr<mcs51::Cpu> m_mcu;
 	std::string m_error;
+	bool m_bass = false;
 	uint8_t m_toHost = 0;
 	std::array<uint8_t, 2 + kToneBytes + 1> m_dspFrame{};	// a DSP -> 8051 message being received: F0 74 <tone> F7
 	size_t m_dspFrameLen = 0;

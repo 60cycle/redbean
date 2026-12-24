@@ -41,6 +41,18 @@ juce_add_plugin(Redbean
 	MICROPHONE_PERMISSION_TEXT "Redbean uses your audio interface's input to play your guitar through the unit."
 	VST3_CATEGORIES Fx Distortion)
 
+# Bass PODxt firmware key, kept in the ignored .env file (or BASS_KEY in the environment)
+set(REDBEAN_BASS_KEY "$ENV{BASS_KEY}")
+if(NOT REDBEAN_BASS_KEY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../.env")
+	file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../.env" _env_lines REGEX "^BASS_KEY=")
+	if(_env_lines)
+		list(GET _env_lines 0 _env_line)
+		string(REGEX REPLACE "^BASS_KEY=" "" REDBEAN_BASS_KEY "${_env_line}")
+		string(STRIP "${REDBEAN_BASS_KEY}" REDBEAN_BASS_KEY)
+		string(REGEX REPLACE "^[\"']|[\"']$" "" REDBEAN_BASS_KEY "${REDBEAN_BASS_KEY}")
+	endif()
+endif()
+
 set(SIM ${CMAKE_CURRENT_SOURCE_DIR}/../sim)
 set(SIM_SOURCES ${SIM}/podmachine.cpp ${SIM}/poddsp.cpp ${SIM}/mcs51.cpp
 	${SIM}/sharc/sharc_core.cpp ${SIM}/sharc/sharcops_table.cpp ${SIM}/sharc/sharc_dasm.cpp)
@@ -49,6 +61,10 @@ set_source_files_properties(${SIM_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$<CXX_C
 target_sources(Redbean PRIVATE Source/Plugin.cpp ${SIM_SOURCES})
 target_include_directories(Redbean PRIVATE ${SIM} ${SIM}/sharc)
 juce_add_binary_data(RedbeanUi SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../ui/index.html)
+
+if(REDBEAN_BASS_KEY)
+	target_compile_definitions(Redbean PRIVATE REDBEAN_BASS_KEY="${REDBEAN_BASS_KEY}")
+endif()
 
 target_compile_definitions(Redbean PUBLIC
 	JUCE_WEB_BROWSER=1

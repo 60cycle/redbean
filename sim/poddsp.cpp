@@ -1,4 +1,5 @@
 #include "poddsp.h"
+#include "firmware.h"
 #include <algorithm>
 #include <cstdio>
 #include <iterator>
@@ -49,10 +50,11 @@ PodDsp::PodDsp() : sdram(1 << 20)
 		return v;
 	};
 	cpu.set_flag_input(1, 1);   // host is always ready to take a byte
-	// The kernel's main loop (PM 0x826F) busy-polls the host ring buffer: skip the rest of a time slice there when
-	// nothing is queued, so only the audio interrupt and real work cost host CPU. One pass per frame still runs: the
-	// loop also drives the background flash jobs (0x939A: the edit buffer goes to the settings block at flash
-	// 0x4000/0x6000 once the knobs have been still for 0x4000 audio blocks) and watches the IOSTAT flags (0x95B5).
+	// The kernel's main loop (PODxt PM 0x826F, Bass PODxt PM 0x82D3) busy-polls the host ring buffer: skip the rest
+	// of a time slice there when nothing is queued, so only the audio interrupt and real work cost host CPU. One pass
+	// per frame still runs: the loop also drives the background flash jobs (PODxt 0x939A, Bass 0x9390: the edit buffer
+	// goes to the settings block at flash 0x4000/0x6000 once the knobs have been still for 0x4000 audio blocks) and
+	// watches the IOSTAT flags (PODxt 0x95B5, Bass 0x952C).
 	cpu.idle_pc = 0x826F;
 	cpu.idle_ok = [this] {
 		if (!mainLoopRan) { mainLoopRan = true; return false; }
@@ -78,6 +80,14 @@ bool PodDsp::load(const std::vector<uint8_t> &img)
 			else if (tag == 1) { cpu.dm_poke(addr + i, be16(p)); p += 2; }
 			else return false;
 		}
+	}
+	if (fw::isBass(flash))
+	{
+		cpu.idle_pc = 0x82D3;
+		cpu.idle_ok = [this] {
+			if (!mainLoopRan) { mainLoopRan = true; return false; }
+			return cpu.dm_peek(0xC1B8) == cpu.dm_peek(0xC1B9) && !latchFull;
+		};
 	}
 	cpu.reset(0x8004);
 	return true;

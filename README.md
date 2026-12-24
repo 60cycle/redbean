@@ -22,12 +22,13 @@ Builds for all three systems come from the repository's GitHub Actions; you can 
 ## Getting the firmware
 
 Download the latest PODxt firmware, 3.01, from Line 6. You need a Line 6 account, which is free.
+Bass PODxt firmware 1.04 works as well.
 
 1. Open the download link: <https://line6.com/software/readeula.html?rid=1223>.
 2. If you aren't signed in, Line 6 asks you to sign in or create an account, then takes you on to the download.
 3. Accept Line 6's license agreement. The download is `PODxt_3_01.xtf`, about 385 KB.
 
-Use this file as it is: don't unpack or rename it. Use firmware 3.01 only; older versions aren't known to run. The firmware is Line 6's software, under the license agreement you accept when you download it: don't share the file. See [Legal](#legal).
+Use this file as it is: don't unpack or rename it. Use firmware 3.01, or Bass PODxt 1.04; older versions aren't known to run. The firmware is Line 6's software, under the license agreement you accept when you download it: don't share the file. See [Legal](#legal).
 
 ## Using it
 
@@ -55,7 +56,7 @@ Use this file as it is: don't unpack or rename it. Use firmware 3.01 only; older
      ```
    - Linux, any distribution: run `./install.sh` in the unpacked folder. It installs for your user alone, without root: the VST3 to `~/.vst3`, the app to `~/.local/bin/redbean` with a menu entry. `./install.sh --uninstall` removes it again. The plugin needs WebKitGTK 4.1 (`libwebkit2gtk-4.1`); the script says so when it's missing.
 2. **Add your firmware.** Click the unit's display, or drop the file on the plugin's window.
-   - It takes `PODxt_3_01.xtf`, the update file you download from Line 6 (see [Getting the firmware](#getting-the-firmware)), or the 1 MB flash image unpacked from it.
+   - It takes `PODxt_3_01.xtf` or Bass PODxt's `BODxt_01_04.xtf`, the update file you download from Line 6 (see [Getting the firmware](#getting-the-firmware)), or the flash image unpacked from it.
    - You only do this once. The plugin unpacks the flash image and keeps it in its app data folder, where every instance finds it again:
      - Linux: `~/.config/Redbean/flash.bin`
      - Windows: `%APPDATA%\Redbean\flash.bin`
@@ -85,7 +86,7 @@ To find out, Redbean asks GitHub for the latest release, at most once a day and 
 
 - One instance runs two emulated processors in real time, a large share of one CPU core.
 - The unit runs at its own rate, 39062.5 Hz; the plugin resamples to and from the host's rate. Latency is 1.3 ms (64 samples at 48 kHz), reported to the host; 0.8 ms of it is the unit's own.
-- Only firmware 3.01 is known to run. Model packs (FX Junkie, Metal Shop, Bass Expansion and others) are not supported.
+- Only PODxt firmware 3.01 and Bass PODxt firmware 1.04 are known to run. Model packs (FX Junkie, Metal Shop, Bass Expansion and others) are not supported.
 - The USB audio and the FBV foot controller are not emulated.
 
 ## Building

@@ -1,6 +1,7 @@
 // Redbean, a proof of concept that runs a Line 6 PODxt: the face of the unit in a WebView, and the unit's own firmware running behind it
 // (sim/podmachine: the 8051 host and the SHARC DSP, emulated). The firmware comes from the user's update file
-// (PODxt_3_01.xtf), unpacked once into the app data folder; nothing of Line 6's is built into the plugin.
+// (PODxt_3_01.xtf or Bass PODxt BODxt_01_04.xtf), unpacked once into the app data folder; nothing of Line 6's is
+// built into the plugin.
 // The eight amp knobs, the pedals, the effect switches and tap tempo are host parameters; they reach the firmware as
 // the MIDI controllers the unit answers to, and MIDI from the host goes to the unit's MIDI in. Without firmware a simple stand-in amp plays (StandIn).
 
@@ -13,6 +14,7 @@
 #include "l6t.h"
 #include "tone.h"
 #include "podmachine.h"
+#include "firmware.h"
 
 #include <thread>
 
@@ -167,19 +169,17 @@ private:
 // ---------------------------------------------------------------------------------------------- the firmware file
 namespace firmware
 {
-	constexpr size_t kFlashSize = 0x100000;
-
 	bool looksLikeFlash(const std::vector<uint8_t>& _f)
 	{
-		return _f.size() == kFlashSize && _f[0x10002] == 0x5F && _f[0x10003] == 0x10 && _f[0x10004] == 0x10 && _f[0x10005] == 0xCD;
+		return fw::isPodxt(_f) || fw::isBass(_f);
 	}
 
-	// PODxt_3_01.xtf (an IFF FORM: one of its chunks is the zlib-packed 1 MB flash image), or that image itself
+	// PODxt_3_01.xtf or BODxt_01_04.xtf (an IFF FORM: one of its chunks is the zlib-packed flash image), or that image itself
 	std::vector<uint8_t> unpack(const juce::MemoryBlock& _file, juce::String& _error)
 	{
 		const auto* b = static_cast<const uint8_t*>(_file.getData());
 		const size_t n = _file.getSize();
-		if (n == kFlashSize)
+		if (n == fw::kPodxtFlash || n == fw::kBassFlash)
 		{
 			std::vector<uint8_t> f(b, b + n);
 			if (looksLikeFlash(f)) return f;
@@ -207,7 +207,7 @@ namespace firmware
 			}
 			p = d + len + (len & 1);
 		}
-		_error = "Needs firmware 3.01";
+		_error = "Needs PODxt 3.01 or Bass PODxt 1.04 firmware";
 		return {};
 	}
 
@@ -245,7 +245,6 @@ public:
 			m_ctlFromUnit[static_cast<size_t>(i)].store(-1);
 		}
 		m_ctlApplied.fill(-1);
-		m_flashCopy.resize(firmware::kFlashSize);
 		startTimerHz(30);
 		const auto stored = firmware::storedImage();
 		juce::MemoryBlock mb;
@@ -690,7 +689,8 @@ private:
 		const juce::SpinLock::ScopedTryLockType l(m_flashLock);
 		if (!l.isLocked()) return;
 		const auto& f = m_machine->flash();
-		std::copy(f.begin(), f.begin() + static_cast<std::ptrdiff_t>(std::min(f.size(), m_flashCopy.size())), m_flashCopy.begin());
+		if (m_flashCopy.size() != f.size()) m_flashCopy.resize(f.size());
+		std::copy(f.begin(), f.end(), m_flashCopy.begin());
 		m_flashCopyGen = m_machineGen;
 		m_flashPending = false;
 		m_flashToStore = true;
@@ -744,7 +744,7 @@ private:
 			if (!m->fault().empty())
 				setStatus(juce::String("Stopped: ") + m->fault());
 			else
-				setStatus("Firmware 3.01");
+				setStatus(m->isBass() ? "Bass PODxt 1.04" : "Firmware 3.01");
 			m_readyGen = gen;
 			delete m_ready.exchange(m.release());
 			m_booted = true;		// before m_starting: the editor never sees neither
@@ -1145,7 +1145,7 @@ private:
 			m_proc.panelButton(id, static_cast<bool>(_m["down"]));
 		else if (type == "addFirmware")
 		{
-			m_chooser = std::make_unique<juce::FileChooser>("PODxt update file (PODxt_3_01.xtf)", juce::File(), "*.xtf;*.bin");
+			m_chooser = std::make_unique<juce::FileChooser>("PODxt / Bass PODxt update file (.xtf)", juce::File(), "*.xtf;*.bin");
 			m_chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this](const juce::FileChooser& _c)
 			{
 				const auto f = _c.getResult();
