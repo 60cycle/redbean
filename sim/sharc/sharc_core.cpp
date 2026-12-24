@@ -314,6 +314,16 @@ bool adsp21062_device::run_simple()
 		const bool again = top - 0x8000 < 0x2000 && top < at && idle_pc - top > len;
 		const uint32_t pass = again ? len + 1 : RUN_MAX;	// what must be left for this instruction and a pass to follow
 		m_run_stop = cell;	// where a pass ends, and while it is that no interrupt line has changed
+		if (again && len == 1 && fir_loop(cell))	// a filter's loop: its passes in one piece
+		{
+			c.astat_old = before1;
+			c.astat_old_old = before2;
+			c.astat_old_old_old = before3;
+			room -= fir_passes(cell, top, room);
+			before1 = c.astat_old;
+			before2 = c.astat_old_old;
+			before3 = c.astat_old_old_old;
+		}
 		for (;;)	// 'at' is this instruction's address here, and put right wherever the loop is left
 		{
 			if (!(cell->word & PM_SIMPLE)) { more = false; break; }

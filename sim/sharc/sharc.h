@@ -476,6 +476,8 @@ private:
 	ATTR_FORCE_INLINE void ram_write(uint32_t a, uint32_t v);
 	static ATTR_FORCE_INLINE bool fmul_plain(uint32_t x, uint32_t y, uint32_t &r, uint32_t &a);
 	template <bool Sub> static ATTR_FORCE_INLINE bool faddsub_plain(uint32_t x, uint32_t y, uint32_t &r, uint32_t &a);
+	static ATTR_FORCE_INLINE bool product_plain(uint32_t r, uint32_t &a);
+	static ATTR_FORCE_INLINE bool sum_plain(uint32_t r, uint32_t &a);
 	template <int K> static ATTR_FORCE_INLINE bool compute_check(const sharc_internal_state &c, const leaf_arg *a, uint32_t &f, uint32_t &r, uint32_t &r2);
 	template <int K> static ATTR_FORCE_INLINE void compute_commit(sharc_internal_state &c, const leaf_arg *a, uint32_t f, uint32_t r, uint32_t r2);
 	template <int K> static ATTR_FORCE_INLINE bool compute_plain(sharc_internal_state &c, const leaf_arg *a);
@@ -490,6 +492,8 @@ private:
 	template <int K> static void lop_dreg2dreg(adsp21062_device *d, pm_cell *cell);
 	static void lop_compute_other(adsp21062_device *d, pm_cell *cell);
 	template <bool PM, bool WR, bool U> static void lop_immmod_other(adsp21062_device *d, pm_cell *cell);
+	bool fir_loop(const pm_cell *cell) const;
+	ATTR_NOINLINE uint32_t fir_passes(pm_cell *cell, uint32_t top, uint32_t room);
 	ATTR_NOINLINE bool run_simple();
 
 	// Float add/subtract/multiply without side effects: return the result and OR the ASTAT/STKY bits they raise into

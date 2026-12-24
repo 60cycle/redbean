@@ -17,6 +17,7 @@ compared, interleaved). Build with the plugin's Release flags (`plugin/build/CMa
       sharc/sharc_core.cpp sharc/sharcops_table.cpp sharc/sharc_dasm.cpp -o /tmp/bench_new
 
     /tmp/bench_new oracle quick          # 4 lines of hashes, 20 s; "full" = all 128 presets, 45 s
+    /tmp/bench_new diff                  # the DSP's fast paths against its plain interpreter: DIFF-SAME
     tools/bench_ab.py --rounds 3 base=/tmp/bench_base new=/tmp/bench_new
     taskset -c 7 /tmp/bench_new bench 5 4 alone
     /tmp/bench_new hist 5 2 80 forms     # DSP instruction counts by address and by form
@@ -34,6 +35,13 @@ Float modes: the plugin boots the unit on a thread in the default float mode and
 under JUCE's `ScopedNoDenormals` (flush-to-zero, denormals-are-zero); the tools in `sim/` run in the default mode
 throughout. The emulated results differ between the two where denormals occur (state hashes differ, the audio of
 these sessions does not), so the oracle runs both (`default`, `ftz`). That dependence was there before this work.
+
+**Differential test.** `diff` runs one session (presets 5, 0, 17) twice: as it is, and with a trace hook set, which
+turns the DSP's predecoded paths off and leaves MAME's interpreter, instruction by instruction. Audio, events and
+state must hash the same. Two options make the fast paths take the ways out that the firmware by itself never takes:
+an interrupt line that changes at every Nth write to internal memory (`diff 97 29`; with line 8 the firmware fails,
+the same way in both runs), and `poison`: denormals, infinities and NaNs written into the speaker filters' memory,
+which a fast path has to leave to the interpreter (`diff 0 29 1 poison`).
 
 **Benchmark.** Five presets from light to heavy (6, 0, 17, 43, 5: picked from a survey of all 128) and `switch` (a
 program change every 0.25 s), plucked notes as input, 4 s each after 1.5 s to settle, flush-to-zero on as in the
@@ -646,3 +654,105 @@ Oracle: quick and full identical. The checks of experiment 12 were run on this b
 
 Learned: an instruction taken out of every handler is not a cycle taken out. What decided here was the register it
 freed in the one loop that had none to spare.
+
+### 14. The speaker filters' loops in one piece (kept: -6.1 % instructions, -5.4 % cycles)
+
+Profile after experiment 13 (preset 5, preset 0 in brackets): `run_simple` 25.5 % (22.8 %) of the cycles, the leaf
+handlers together 44.7 % (45.7 %), the 8051 7.5 % (10.4 %). One handler leads the rest by far: `lop_dm_pm<FMUL_FADD>`
+with 8.7 % (12.5 %), 10 650 host instructions a frame. In the DSP's histogram it is two counter loops, the speaker
+filters at 0x87EC and 0x8811: two instructions each, both the same (`F8 = F0 * F4, F12 = F8 + F12, R4 = DM(I3, M1),
+R0 = PM(I8, M8)`), 27 and 17 passes a frame. That is 88 of the 1138 DSP instructions (7.7 %) in presets 0, 5, 17 and
+43, none in 6. Each costs 107 host instructions in its handler and 20 around it (the loop end 17 and 6 to 10 to close
+the pass, the one at the top 9): 11.5 % of the frame's host instructions.
+
+First hypothesis: the passes of such a loop from one function that has the handler's body inside, without the
+dispatch. Expected: 20 instructions less per DSP instruction, 1 % of all (the handler's body is no cheaper inlined
+than called: 107 against 106).
+
+- One loop over the instructions, with a check for the loop's last in it: -0.25 % instructions on preset 5, +0.4 %
+  on preset 6. Discarded.
+- Pass by pass, the history in a ring of four: 97 320 -> 96 301 (-1.05 %) on preset 5, 72 039 -> 70 965 (-1.49 %) on
+  preset 0; cycles -1.6 % to -2.4 % in five runs of 8 to 10 rounds, cheaper in 40 of 42 rounds.
+- The same for two-instruction loops only, both instructions in one loop body: the same instruction counts, but
+  1.8 % more cycles than the form before (two runs, by round +1.8 % and +1.9 %), which left it cheaper than
+  experiment 13 in 20 of 34 rounds only. Two causes, found in the machine code: the compiler passed a float through
+  the stack inside the body, and the new way out in the caller (`at = top; continue`) made `run_simple` keep its
+  address variable in memory, which cost preset 6 one percent although it never runs a filter loop. (The bench
+  tool's own growth was ruled out: the same core with and without the new `diff` mode differs by 0.1 %.)
+
+Second hypothesis, from reading that machine code: of the handler's 107 instructions most are what an interpreter
+does for every instruction and a loop need do once. The registers come from the register file and go back (four
+loads, four stores, each behind an operand number read from the notes), likewise the two index registers with their
+buffers; both addresses are checked; the sum's operands are checked for being normal numbers, though the
+instruction before has just produced them; and the running sum goes through memory from one instruction to the
+next. With all of that in local variables an instruction is two loads, a multiplication, an addition, the two
+results' checks, the flags and two index steps. Expected: 107 + 20 -> about 50 host instructions, 4 % of all on the
+presets with a speaker filter.
+
+Kept: `fir_passes`. It runs when the loop's two instructions are the same instruction with this shape (the product
+goes where the sum takes it from, the sum is added up in place, the two values fetched are the next product's
+operands), both index registers are inside circular buffers that lie in internal RAM and step by no more than the
+buffer's length (then they stay inside: no address check), and the product and the sum are normal numbers or zeros
+to begin with. Anything else is left to the handlers as before. It executes whole passes only: if an instruction of
+a pass is not plain (a denormal, an infinity, a NaN), nothing of the pass is done and the handlers take over. The
+state is written back when the run ends. In the firmware every one of these conditions holds on every call
+(measured: none declined in 11.9 million).
+
+Instructions per frame on the way (preset 5 / preset 0; experiment 13: 97 320 / 72 039):
+
+| step | instructions/frame | cycles/frame against experiment 13 |
+|---|---|---|
+| the handler's body pass by pass (above) | 96 301 / 70 965 | -1.6 % to -2.4 % |
+| registers in locals, addresses checked at every instruction | 92 584 / 67 284 | |
+| product and sum carried as floats, not as bits | 92 240 / 66 941 | |
+| index registers confined to their buffers | 91 451 / 66 151 | -3.6 %, -3.7 % (preset 6: +1.8 %, +1.3 %) |
+| whole passes only, the caller without the extra way out | 91 255 / 65 952 | -4.8 % (preset 6: -0.3 %) |
+| the buffer wrap marked as the rare case | 91 391 / 66 088 | -5.4 %, -5.1 %, -5.4 % |
+
+The last step adds instructions and takes two taken jumps out of every index step: 1.4 % fewer cycles (7 of 8
+rounds). The step before it is the fix for the dispatch loop: with it `run_simple`'s machine code is the same as in
+experiment 13 outside the loop end.
+
+Against experiment 13 (`bench_ab.py --rounds 8 --reps 3 --seconds 3`, the build that is committed):
+
+| preset | instructions/frame | cycles/frame |
+|---|---|---|
+| p06 | 58 161 -> 58 195 (+0.06 %) | 14 527 -> 14 515 (-0.1 %) |
+| p00 | 72 039 -> 66 091 (-8.3 %) | 17 401 -> 16 106 (-7.4 %) |
+| p17 | 79 252 -> 73 309 (-7.5 %) | 19 397 -> 18 133 (-6.5 %) |
+| p43 | 82 777 -> 76 813 (-7.2 %) | 20 736 -> 19 450 (-6.2 %) |
+| p05 | 97 320 -> 91 389 (-6.1 %) | 24 058 -> 22 683 (-5.7 %) |
+| switch | 82 608 -> 78 287 (-5.2 %) | 20 554 -> 19 684 (-4.2 %) |
+| **all** | **77 910 -> 73 159 (-6.1 %)** | **19 234 -> 18 189 (-5.4 %)** |
+
+By round: -5.9 -5.3 -4.6 -5.9 -5.5 -5.7 -4.8 -6.1 %, cheaper in 8 of 8. Two earlier runs of the same core: -5.4 %
+and -5.1 % (8 of 8 each). Time per frame -5.6 %. Dearest 64 frames: -4.9 % to -6.8 % on the four presets with a
+speaker filter, unchanged on preset 6 (+0.05 %) and on the program change (-0.6 %).
+
+Profile after (preset 5, preset 0 in brackets): `fir_passes` 3.8 % (5.4 %) of the cycles, 4 380 host instructions a
+frame for 84 DSP instructions, 52 each; `lop_dm_pm<FMUL_FADD>` 1.5 % (2.0 %) for each loop's last pass and its other
+uses; `run_simple` 23.4 % (22.5 %), 19 680 host instructions for 21 350; the 8051 8.5 % (11.1 %).
+
+Exactness (the firmware's own numbers are all normal, so its sessions never make the function stop early):
+- oracle, quick and full: identical;
+- a build that runs the function on the core and the handler, instruction by instruction, on a copy of the state,
+  and compares the two after every call: no difference in 11.9 million calls (the quick oracle's four sessions),
+  nor with the function made to stop after every 1st, 2nd, 3rd, 4th, 5th or 7th instruction (in the first or the
+  second instruction of a pass), and the oracle identical in all seven builds;
+- `diff` (the fast paths against the plain interpreter, now a mode of the bench tool): the same without and with an
+  interrupt line changing at every 97th and 7th write (line 29) and every 61st (line 8), and in both float modes;
+- `diff ... poison`, new for this: with denormals, infinities and NaNs in the filters' samples and coefficients the
+  function is stopped by a value 102 061 times in the session (123 200 with flush-to-zero), 10 215 (30 680) of them
+  after at least one pass; the comparing build finds no difference there either, and the session is the same as
+  the interpreter's in both float modes and with the interrupt line changing.
+
+Not verified: any compiler but GCC on x86-64. One thing to look at on ARM64: this is the only place where a product
+is added to something inside one function. It must stay a multiplication and an addition, each rounded; a fused
+multiply-add would round once. The product's bits are examined before the addition, which keeps GCC from fusing
+(it only does when the addition is the product's sole use), and Clang fuses within one expression only.
+
+Learned: the largest gain since the 8051 came from the shape of the DSP's program, not from the interpreter's
+mechanics; it showed in the histogram by address, not in the profile by function. And twice here the same number
+of instructions cost 1 to 2 % more cycles, once for a value that went through the stack and once because a rare
+way out next to the dispatch loop changed that loop's register allocation: after a change next to `run_simple`,
+compare its machine code with the last kept build.

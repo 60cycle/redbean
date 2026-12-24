@@ -398,18 +398,44 @@ ATTR_FORCE_INLINE void adsp21062_device::post_modify(DAG &dag, unsigned i, uint3
 	dag.i[i] = v;
 }
 
-// Fx * Fy when the product is a normal number or zero: only MN to report (see fmul_bits). False otherwise.
-ATTR_FORCE_INLINE bool adsp21062_device::fmul_plain(uint32_t x, uint32_t y, uint32_t &r, uint32_t &a)
+// A product that is a normal number or zero: only MN to report (see fmul_bits). False otherwise.
+ATTR_FORCE_INLINE bool adsp21062_device::product_plain(uint32_t r, uint32_t &a)
 {
-	r = std::bit_cast<uint32_t>(std::bit_cast<float>(x) * std::bit_cast<float>(y));
 	if (const uint32_t v = (r << 1) - 0x01000000u; v >= 0xfe000000u && v != 0xff000000u) [[unlikely]]
 		return false;	// infinity, NaN (also from a NaN or infinite operand) or denormal
 	a |= (r >> 25) & MN;
 	return true;
 }
 
-// Fx + Fy or Fx - Fy when the operands and the result are normal numbers or zeros: AN, AZ and AF to report, nothing
-// to flush (see faddsub_bits). False otherwise.
+// Fx * Fy when the product is one
+ATTR_FORCE_INLINE bool adsp21062_device::fmul_plain(uint32_t x, uint32_t y, uint32_t &r, uint32_t &a)
+{
+	r = std::bit_cast<uint32_t>(std::bit_cast<float>(x) * std::bit_cast<float>(y));
+	return product_plain(r, a);
+}
+
+// a float's bits: a normal number or a zero
+static constexpr bool float_plain(uint32_t x)
+{
+	const uint32_t v = (x << 1) - 0x01000000u;
+	return v < 0xfe000000u || v == 0xff000000u;
+}
+
+// A sum or difference of two normal numbers or zeros that is one itself: AN, AZ and AF to report, nothing to flush
+// (see faddsub_bits). False otherwise.
+ATTR_FORCE_INLINE bool adsp21062_device::sum_plain(uint32_t r, uint32_t &a)
+{
+	if (const uint32_t v = (r << 1) - 0x01000000u; v >= 0xfe000000u) [[unlikely]]
+	{
+		if (v != 0xff000000u)
+			return false;
+		a |= AZ;
+	}
+	a |= ((r >> 29) & AN) | AF;
+	return true;
+}
+
+// Fx + Fy or Fx - Fy when the operands and the result are normal numbers or zeros
 template <bool Sub>
 ATTR_FORCE_INLINE bool adsp21062_device::faddsub_plain(uint32_t x, uint32_t y, uint32_t &r, uint32_t &a)
 {
@@ -419,14 +445,7 @@ ATTR_FORCE_INLINE bool adsp21062_device::faddsub_plain(uint32_t x, uint32_t y, u
 		return false;
 	const float fx = std::bit_cast<float>(x), fy = std::bit_cast<float>(y);
 	r = std::bit_cast<uint32_t>(Sub ? fx - fy : fx + fy);
-	if (const uint32_t v = (r << 1) - 0x01000000u; v >= 0xfe000000u) [[unlikely]]
-	{
-		if (v != 0xff000000u)
-			return false;
-		a |= AZ;
-	}
-	a |= ((r >> 29) & AN) | AF;
-	return true;
+	return sum_plain(r, a);
 }
 
 // What a leaf handler gets from the decoder in place of the word (pm_args), one number a byte:
@@ -546,6 +565,118 @@ void adsp21062_device::lop_dm_pm(adsp21062_device *d, pm_cell *cell)
 	else            // DM -> dreg
 		c.r[LA(la, LA_REG2)].r = int32_t(d->ram_read(da));
 	post_modify(c.dag1, dmi, da, c.dag1.m[LA(la, LA_M2)]);
+}
+
+// A counter loop of two instructions that may be a filter's sum of products (the firmware's speaker filters): 'cell',
+// the loop's last instruction, and the one before it both multiply, add and fetch two values from memory
+// (Fm = Fx * Fy, Fa = Fx + Fy, dreg = DM(I, M), dreg = PM(I, M)). fir_passes looks closer.
+bool adsp21062_device::fir_loop(const pm_cell *cell) const
+{
+	return cell[0].fn == &adsp21062_device::lop_dm_pm<CK_FMUL_FADD, false, false> &&
+		cell[-1].fn == &adsp21062_device::lop_dm_pm<CK_FMUL_FADD, false, false>;
+}
+
+// An index register that stays in internal RAM whatever the number of post-modifies: it is inside a circular buffer
+// of at most a block's length that lies in internal RAM, and the modifier is no more than the buffer's length either
+// way. Then post_modify leaves it inside the buffer, by induction: at most one length is ever to be put right.
+static constexpr bool confined(uint32_t at, uint32_t mod, uint32_t l, uint32_t b)
+{
+	return l - 1 < 0x2000 && at - b < l && ram_addr(b) && ram_addr(b + l - 1) && mod + l <= 2 * l;
+}
+
+// what post_modify stores then
+static constexpr uint32_t wrapped(uint32_t at, uint32_t mod, uint32_t l, uint32_t b)
+{
+	uint32_t v = at + mod;
+	if (v - b >= l) [[unlikely]]	// outside the buffer, below or above
+		v = v < b ? v + l : v - l;
+	return v;
+}
+
+// Passes of such a loop in one piece, when its two instructions are the same and are a filter's step: the product
+// goes where the sum takes it from, the sum is added up in place, and the two values fetched are the next product's
+// operands (F8 = F0 * F4, F12 = F8 + F12, R0 = DM(I3, M0), R4 = PM(I8, M8)). The four registers, the two index
+// registers and ASTAT are then kept here and stored when the run is over, and an instruction is what
+// lop_dm_pm<CK_FMUL_FADD, false, false> does for it, less what it need not do every time:
+// - the sum's operands are the product and the sum of the instruction before, which were found to be normal numbers
+//   or zeros there; before the first instruction they are checked here;
+// - the product is that of the two values fetched, whichever of them is Fx: a product that is a number is the same in
+//   both orders, and one that is not ends the run before the instruction;
+// - the addresses are in internal RAM because the index registers are confined to it, which is required here.
+// (A product is looked at as bits before it is added to anything: the two must stay two operations, each rounded.)
+// A pass is the loop's last instruction, which 'cell' is, and then the one at the top. As many are executed as fit
+// into 'room' with an instruction to spare and are not the counter's last, and none of a pass in which an
+// instruction is not plain: their handlers are what executes that one then. Nothing here is what run_simple checks
+// between instructions (memory is read only), so what is left to do for each is what the loop end does: count, and
+// keep ASTAT as it was before (in the core's astat_old and the two after it, where the caller has put what it had).
+// The number of instructions executed.
+uint32_t adsp21062_device::fir_passes(pm_cell *cell, uint32_t top, uint32_t room)
+{
+	constexpr uint32_t anew = MN | MV | MU | MI | AZ | AN | AV | AC | AS | AI;	// the flags an instruction puts anew (compute_commit)
+	sharc_internal_state &c = *m_core;
+	const leaf_arg *const la = args_of(cell);
+	const unsigned rp = LA(la, LA_N), rs = LA(la, LA_NA), rpm = LA(la, LA_REG), rdm = LA(la, LA_REG2);
+	if (std::memcmp(la, args_of(cell - 1), LA_M2 + 1) != 0 || rp != LA(la, LA_XA) || rs != LA(la, LA_YA) ||
+		!((rpm == LA(la, LA_X) && rdm == LA(la, LA_Y)) || (rpm == LA(la, LA_Y) && rdm == LA(la, LA_X))))
+		return 0;
+	const unsigned pmi = LA(la, LA_I), dmi = LA(la, LA_I2);
+	const uint32_t pm_mod = c.dag2.m[LA(la, LA_M)], pm_l = c.dag2.l[pmi], pm_b = c.dag2.b[pmi];
+	const uint32_t dm_mod = c.dag1.m[LA(la, LA_M2)], dm_l = c.dag1.l[dmi], dm_b = c.dag1.b[dmi];
+	uint32_t pa = c.dag2.i[pmi], da = c.dag1.i[dmi];
+	// the product and the sum as the numbers they are: the sum then goes from one instruction to the next as one
+	float product = std::bit_cast<float>(uint32_t(c.r[rp].r)), sum = std::bit_cast<float>(uint32_t(c.r[rs].r));
+	if (!confined(pa, pm_mod, pm_l, pm_b) || !confined(da, dm_mod, dm_l, dm_b) ||
+		!float_plain(std::bit_cast<uint32_t>(product)) || !float_plain(std::bit_cast<uint32_t>(sum)))
+		return 0;
+
+	uint32_t passes = c.curlcntr - 1;	// all but the counter's last
+	if (const uint32_t fit = room > 2 ? (room - 1) >> 1 : 0; passes > fit)
+		passes = fit;
+	uint32_t from_pm = uint32_t(c.r[rpm].r), from_dm = uint32_t(c.r[rdm].r);
+	uint32_t astat = c.astat;
+	uint32_t before1 = c.astat_old, before2 = c.astat_old_old, before3 = c.astat_old_old_old;
+	uint32_t done = 0;	// the passes executed
+	for (; done != passes; ++done)
+	{
+		const float r = std::bit_cast<float>(from_pm) * std::bit_cast<float>(from_dm), r2 = product + sum;
+		uint32_t f = 0;
+		if (!product_plain(std::bit_cast<uint32_t>(r), f) || !sum_plain(std::bit_cast<uint32_t>(r2), f)) [[unlikely]]
+			break;
+		const uint32_t astat1 = (astat & ~anew) | f;
+		const uint32_t pm1 = ram_read(pa), dm1 = ram_read(da);
+		const uint32_t pa1 = wrapped(pa, pm_mod, pm_l, pm_b), da1 = wrapped(da, dm_mod, dm_l, dm_b);
+
+		const float q = std::bit_cast<float>(pm1) * std::bit_cast<float>(dm1), q2 = r + r2;
+		uint32_t g = 0;
+		if (!product_plain(std::bit_cast<uint32_t>(q), g) || !sum_plain(std::bit_cast<uint32_t>(q2), g)) [[unlikely]]
+			break;
+		before3 = before1;
+		before2 = astat;
+		before1 = astat1;
+		astat = (astat1 & ~anew) | g;
+		product = q;
+		sum = q2;
+		from_pm = ram_read(pa1);
+		from_dm = ram_read(da1);
+		pa = wrapped(pa1, pm_mod, pm_l, pm_b);
+		da = wrapped(da1, dm_mod, dm_l, dm_b);
+	}
+	if (done != 0)
+	{
+		c.r[rp].r = int32_t(std::bit_cast<uint32_t>(product));
+		c.r[rs].r = int32_t(std::bit_cast<uint32_t>(sum));
+		c.r[rpm].r = int32_t(from_pm);
+		c.r[rdm].r = int32_t(from_dm);
+		c.dag2.i[pmi] = pa;
+		c.dag1.i[dmi] = da;
+		c.astat = astat;
+		c.curlcntr -= done;
+		c.pc = top;	// both have it as their pc: the loop's last instruction runs with the pc already at the top
+		c.astat_old = before1;
+		c.astat_old_old = before2;
+		c.astat_old_old_old = before3;
+	}
+	return done * 2;
 }
 
 /* compute / dreg <-> DM|PM, pre- or post-modify, always executed (sharcop_compute_ureg_dmpm_premod / _postmod) */
