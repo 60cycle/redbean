@@ -44,6 +44,11 @@ public:
 	// everything from 0x20000 up is external (callbacks).
 	std::function<uint32_t(uint32_t)> ext_r;
 	std::function<void(uint32_t, uint32_t)> ext_w;
+	// External memory that is plain RAM can also be given as a window, which the frequent instructions then read and
+	// write without the callbacks: ext_ram[a - ext_ram_base] for the ext_ram_words addresses from ext_ram_base. It must
+	// lie at 0x20000 or above and be the memory that ext_r and ext_w serve at those addresses.
+	uint32_t *ext_ram = nullptr;
+	uint32_t ext_ram_base = 0, ext_ram_words = 0;
 	std::function<uint32_t(uint32_t, uint32_t)> iop_rd;        // (reg, current value) -> value
 	std::function<void(uint32_t, uint32_t)> iop_wr;            // after the register is stored
 	std::function<void(int, int)> flag_out;
@@ -430,8 +435,11 @@ private:
 	template <class DAG> static ATTR_FORCE_INLINE void post_modify(DAG &dag, int i, uint32_t at, uint32_t mod);
 	template <int K> static void lop_compute(adsp21062_device *d, pm_cell *cell);
 	template <int K, bool DMD, bool PMD> static void lop_dm_pm(adsp21062_device *d, pm_cell *cell);
-	template <int K, bool POST, bool G, bool D> static void lop_dreg_dmpm(adsp21062_device *d, pm_cell *cell);
-	template <int K, bool PM, bool WR, bool U> static void lop_immmod(adsp21062_device *d, pm_cell *cell);
+	ATTR_FORCE_INLINE bool outer_addr(uint32_t a, bool write) const;
+	ATTR_FORCE_INLINE uint32_t outer_read(uint32_t a) const;
+	ATTR_FORCE_INLINE void outer_write(uint32_t a, uint32_t v);
+	template <int K, bool POST, bool G, bool D, bool Outer = false> static void lop_dreg_dmpm(adsp21062_device *d, pm_cell *cell);
+	template <int K, bool PM, bool WR, bool U, bool Outer = false> static void lop_immmod(adsp21062_device *d, pm_cell *cell);
 	template <int K> static void lop_dreg2dreg(adsp21062_device *d, pm_cell *cell);
 	ATTR_NOINLINE bool run_simple();
 

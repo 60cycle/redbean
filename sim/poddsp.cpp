@@ -33,6 +33,9 @@ PodDsp::PodDsp() : sdram(1 << 20)
 		if (a >= 0x01000000 && a < 0x01080000) { if (onFlashWrite) onFlashWrite(a, v); flashWrite(a - 0x01000000, uint16_t(v)); return; }
 		if (a == 0x00200000) { if (onDspByte) onDspByte(uint8_t(v)); return; }
 	};
+	cpu.ext_ram = sdram.data();   // the same memory as above, without the callbacks
+	cpu.ext_ram_base = 0x02000000;
+	cpu.ext_ram_words = uint32_t(sdram.size());
 	cpu.iop_wr = [this](uint32_t r, uint32_t v) {
 		for (auto &d : dma)
 			if (r == d.cpReg) loadTcb(d, v);

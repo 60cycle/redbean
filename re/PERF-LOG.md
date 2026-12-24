@@ -270,3 +270,40 @@ Seen on the way, not done yet:
 - The 8051 executes 106 instructions a frame at 4732 different addresses (preset 5), no loop above 5 %: there is
   nothing to skip, only the cost of a step to cut (about 90 of its 113 host operations are the same for every
   instruction: interrupt check, timers, serial countdowns, entry and exit).
+
+### 5. External RAM and 16-bit reads without leaving the leaf handlers (kept: -4.5 % instructions, -3.7 % cycles)
+
+Measured first (instrumented copy, `oracle quick tour`, per frame): 20.5 reads of block 1 as 16-bit words
+(0x18000 to 0x1BFFF), 12.6 reads and 12.6 writes of the external RAM at 0x02000000 (the delay memory); preset 5 has
+23.5, 20.9 and 18.1. 38 of these 46 come from two leaf handlers, `lop_immmod` and `lop_dreg_dmpm`, which gave the
+instruction up: MAME's handler decodes it again, the slow read or write walks its address ranges, and external
+memory is behind a `std::function`. About 100 host operations an access.
+
+Hypothesis: with a direct path for these two kinds of address an access costs about 45. Expected: 2 to 3 % fewer
+instructions.
+
+Change: the device can be given a window of external memory that is plain RAM (`ext_ram`, `ext_ram_base`,
+`ext_ram_words`; `PodDsp` gives its delay memory). The two handlers exist a second time for an address that is in
+the window or a 16-bit read of block 1; the handler for internal RAM hands over to its twin before it has changed
+anything, so its own path is as it was. What the twin reads and writes is what the slow path did: the same array
+element, the same sign extension switch. A watched address still goes to MAME's handler.
+
+Against experiment 4 (`bench_ab.py --rounds 5 --reps 3 --seconds 3`; load average 15 to 25 during the run):
+
+| preset | instructions/frame | cycles/frame | dearest 64 frames, cycles |
+|---|---|---|---|
+| p06 | 75 384 -> 71 140 (-5.6 %) | 18 135 -> 17 270 (-4.8 %) | -4.8 % |
+| p00 | 90 945 -> 86 692 (-4.7 %) | 21 465 -> 20 624 (-3.9 %) | -3.6 % |
+| p17 | 99 253 -> 94 780 (-4.5 %) | 23 742 -> 22 828 (-3.9 %) | -4.1 % |
+| p43 | 103 847 -> 99 165 (-4.5 %) | 25 300 -> 24 363 (-3.7 %) | -3.3 % |
+| p05 | 120 061 -> 115 798 (-3.6 %) | 28 841 -> 28 035 (-2.8 %) | -2.5 % |
+| switch | 105 071 -> 97 679 (-7.0 %) | 25 099 -> 23 735 (-5.4 %) | -7.7 % (2 911 698 -> 2 686 123) |
+| **all** | **97 898 -> 93 515 (-4.5 %)** | **23 497 -> 22 627 (-3.7 %)** | |
+
+More than expected: the slow path cost more than the profile of preset 5 alone showed, and the preset switch
+(the worst case for block time) uses the external RAM most.
+
+Oracle: quick and full identical. Boot of 3.2 s: 543 ms at best.
+
+Left as they are (together 8 accesses a frame): the same addresses reached from the generic handlers and from
+MAME's `ureg = DM(imm, I)` handler.

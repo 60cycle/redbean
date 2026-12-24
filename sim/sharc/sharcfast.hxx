@@ -331,6 +331,27 @@ ATTR_FORCE_INLINE void adsp21062_device::ram_write(uint32_t a, uint32_t v)
 	}
 }
 
+// Two kinds of address outside internal RAM that the firmware uses in every frame, and that a leaf handler therefore
+// does itself: block 1 read as 16-bit words, and the window of external RAM (ext_ram: the delay memory). What is read
+// and written is what dm_read32 and dm_write32 would, by their slow path.
+ATTR_FORCE_INLINE bool adsp21062_device::outer_addr(uint32_t a, bool write) const
+{
+	return a - ext_ram_base < ext_ram_words || (!write && a - 0x18000 < 0x4000);
+}
+
+ATTR_FORCE_INLINE uint32_t adsp21062_device::outer_read(uint32_t a) const
+{
+	if (const uint32_t o = a - ext_ram_base; o < ext_ram_words)
+		return ext_ram[o];
+	const uint16_t v = blk[1][a - 0x18000];
+	return sse ? uint32_t(int32_t(int16_t(v))) : v;
+}
+
+ATTR_FORCE_INLINE void adsp21062_device::outer_write(uint32_t a, uint32_t v)
+{
+	ext_ram[a - ext_ram_base] = v;
+}
+
 // I += modifier, wrapped into the circular buffer [B, B+L) when L is set (UPDATE_CIRCULAR_BUFFER_*). at: what I holds.
 template <class DAG>
 ATTR_FORCE_INLINE void adsp21062_device::post_modify(DAG &dag, int i, uint32_t at, uint32_t mod)
@@ -484,7 +505,9 @@ void adsp21062_device::lop_dm_pm(adsp21062_device *d, pm_cell *cell)
 }
 
 /* compute / dreg <-> DM|PM, pre- or post-modify, always executed (sharcop_compute_ureg_dmpm_premod / _postmod) */
-template <int K, bool POST, bool G, bool D>
+// (Outer: the same for an address outside internal RAM that outer_addr knows. The handler for internal RAM hands over
+// to it before it has changed anything.)
+template <int K, bool POST, bool G, bool D, bool Outer>
 void adsp21062_device::lop_dreg_dmpm(adsp21062_device *d, pm_cell *cell)
 {
 	sharc_internal_state &c = *d->m_core;
@@ -496,22 +519,28 @@ void adsp21062_device::lop_dreg_dmpm(adsp21062_device *d, pm_cell *cell)
 	const uint32_t mod = dag.m[LA(la, LA_M)];
 	const uint32_t at = dag.i[i];
 	const uint32_t a = POST ? at : at + mod;
-	if (!ram_addr(a) || (D && a < d->watch_hi && a >= d->watch_lo)) [[unlikely]]
-		LOP_BAIL();
+	const bool watched = D && a < d->watch_hi && a >= d->watch_lo;
+	if constexpr (Outer)
+	{
+		if (!d->outer_addr(a, D) || watched)
+			LOP_BAIL();
+	}
+	else if (!ram_addr(a) || watched) [[unlikely]]
+		return lop_dreg_dmpm<K, POST, G, D, true>(d, cell);
 	uint32_t const parallel_dreg = D ? uint32_t(c.r[LA(la, LA_REG)].r) : 0;
 	if (!compute_plain<K>(c, la)) [[unlikely]]
 		LOP_BAIL();
 
 	if (D)
-		d->ram_write(a, parallel_dreg);
+		Outer ? d->outer_write(a, parallel_dreg) : d->ram_write(a, parallel_dreg);
 	else
-		c.r[LA(la, LA_REG)].r = int32_t(d->ram_read(a));
+		c.r[LA(la, LA_REG)].r = int32_t(Outer ? d->outer_read(a) : d->ram_read(a));
 	if (POST)
 		post_modify(dag, i, at, mod);
 }
 
 /* compute / dreg <-> DM|PM, immediate modify, always executed (sharcop_compute_*_immmod) */
-template <int K, bool PM, bool WR, bool U>
+template <int K, bool PM, bool WR, bool U, bool Outer>
 void adsp21062_device::lop_immmod(adsp21062_device *d, pm_cell *cell)
 {
 	sharc_internal_state &c = *d->m_core;
@@ -523,16 +552,22 @@ void adsp21062_device::lop_immmod(adsp21062_device *d, pm_cell *cell)
 	sharc_internal_state::SHARC_DAG &dag = PM ? c.dag2 : c.dag1;
 	const uint32_t at = dag.i[i];
 	const uint32_t a = U ? at : at + mod;
-	if (!ram_addr(a) || (WR && a < d->watch_hi && a >= d->watch_lo)) [[unlikely]]
-		LOP_BAIL();
+	const bool watched = WR && a < d->watch_hi && a >= d->watch_lo;
+	if constexpr (Outer)
+	{
+		if (!d->outer_addr(a, WR) || watched)
+			LOP_BAIL();
+	}
+	else if (!ram_addr(a) || watched) [[unlikely]]
+		return lop_immmod<K, PM, WR, U, true>(d, cell);
 	uint32_t const parallel_dreg = WR ? uint32_t(c.r[LA(la, LA_REG)].r) : 0;
 	if (!compute_plain<K>(c, la)) [[unlikely]]
 		LOP_BAIL();
 
 	if (WR)
-		d->ram_write(a, parallel_dreg);
+		Outer ? d->outer_write(a, parallel_dreg) : d->ram_write(a, parallel_dreg);
 	else
-		c.r[LA(la, LA_REG)].r = int32_t(d->ram_read(a));
+		c.r[LA(la, LA_REG)].r = int32_t(Outer ? d->outer_read(a) : d->ram_read(a));
 	if (U)      /* post-modify with update */
 		post_modify(dag, i, at, mod);
 }
