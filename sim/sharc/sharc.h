@@ -6,8 +6,11 @@
 #pragma once
 
 #include "emu.h"
+#include <bit>
+#include <cstring>
 #include <functional>
 #include <memory>
+#include <new>
 
 #include <utility>
 
@@ -28,13 +31,30 @@ public:
 
 
 	struct alignas(16) sharc_internal_state;
+
+private:
+	// The processor's state is part of the device, and the first thing in it: m_core-> is then a fixed distance from
+	// the device, not a pointer to load in every instruction. (The struct is defined in sharcinternal.ipp, after this
+	// class, so what is here is the room for it. The constructor makes the object there.)
+	struct core_block
+	{
+		alignas(16) unsigned char room[0xc00];
+		inline sharc_internal_state *operator->() const;
+		inline sharc_internal_state &operator*() const;
+		inline operator sharc_internal_state *() const;
+	};
+	core_block m_core;
+
+public:
 	adsp21062_device();
 	~adsp21062_device();
+	adsp21062_device(const adsp21062_device &) = delete;
+	adsp21062_device &operator=(const adsp21062_device &) = delete;
 	void reset(uint32_t pc);
 	void run(int cycles);
 	void set_irq_line(int bit, bool state);
 	void set_flag_input(int flag_num, int state);
-	sharc_internal_state *state() { return m_core; }
+	sharc_internal_state *state();
 	uint32_t pc() const;
 	uint32_t imask() const;
 	uint32_t mode2() const;
@@ -44,6 +64,11 @@ public:
 	// everything from 0x20000 up is external (callbacks).
 	std::function<uint32_t(uint32_t)> ext_r;
 	std::function<void(uint32_t, uint32_t)> ext_w;
+	// External memory that is plain RAM can also be given as a window, which the frequent instructions then read and
+	// write without the callbacks: ext_ram[a - ext_ram_base] for the ext_ram_words addresses from ext_ram_base. It must
+	// lie at 0x20000 or above and be the memory that ext_r and ext_w serve at those addresses.
+	uint32_t *ext_ram = nullptr;
+	uint32_t ext_ram_base = 0, ext_ram_words = 0;
 	std::function<uint32_t(uint32_t, uint32_t)> iop_rd;        // (reg, current value) -> value
 	std::function<void(uint32_t, uint32_t)> iop_wr;            // after the register is stored
 	std::function<void(int, int)> flag_out;
@@ -201,6 +226,35 @@ private:
 	pm_cell pmem[0x2000];
 	static constexpr uint64_t PM_SIMPLE = 1ULL << 63;	// the instruction is simple, see decode_fast
 
+	// What the decoder notes for a leaf handler (the lop_*) besides the handler itself: the register numbers and the
+	// modifier it would otherwise take out of the word at every execution, one a byte (see LA_X in sharcfast.hxx).
+	// They are valid while the cell holds the leaf handler: every write to the word puts fop_decode back.
+	// (A type of its own, not a character type: the compiler then knows that writing a register does not change them.)
+	// For a compute operation without an inline form (CK_OTHER) the note is the function that does just that operation,
+	// and after it the bytes of the leaf handlers for that kind (see LB_REG).
+	enum class leaf_arg : uint8_t {};
+	using compute_fn = void (*)(adsp21062_device *, uint32_t);
+	struct other_args
+	{
+		compute_fn compute;
+		leaf_arg b[8];
+	};
+	union pm_args
+	{
+		leaf_arg a[16];
+		other_args o;
+	};
+	pm_args pm_arg[0x2000] = {};
+	// (Written as pointer arithmetic: the compiler then sees that the notes are at a fixed distance from the cell.)
+	const pm_args &notes_of(const pm_cell *cell) const { return *(pm_arg + (cell - pmem)); }
+	const leaf_arg *args_of(const pm_cell *cell) const { return notes_of(cell).a; }
+	const other_args *other_of(const pm_cell *cell) const { return &notes_of(cell).o; }
+
+	// For run_simple: the cell where the straight code it is in ends, or the first cell of all once an interrupt line
+	// has changed (RUN_IRQ there), which ends the run after the instruction that did it: no cell is before that one.
+	pm_cell *m_run_stop = pmem;
+	static constexpr uint32_t RUN_MAX = 256;	// the most instructions in one run
+
 
 	union SHARC_REG
 	{
@@ -248,8 +302,6 @@ private:
 
 
 
-	sharc_internal_state *m_core;
-
 	sharc_boot_mode m_boot_mode;
 
 
@@ -259,7 +311,6 @@ private:
 	opcode_func m_sharc_op[512];
 	fast_op m_sharc_fast[512];	// m_sharc_op as fast_ops: what an instruction without a specialised handler decodes to
 
-	std::unique_ptr<sharc_internal_state> m_heap_core;
 	uint8_t m_flag_pending_val[4];
 	bool m_write_stalled_pending_val;
 	bool m_flag_pending[4];
@@ -281,10 +332,32 @@ private:
 	void pm_write32(uint32_t address, uint32_t data) { dm_write32(address, data); }
 	ATTR_NOINLINE uint64_t pm_read48(uint32_t address);
 	ATTR_NOINLINE void pm_write48(uint32_t address, uint64_t data);
+	// A normal word of block 1 is two short words, the low half first: one access where the host keeps that order.
+	static uint32_t halves_read(const uint16_t *p)
+	{
+		if constexpr (std::endian::native == std::endian::little)
+		{
+			uint32_t v;
+			std::memcpy(&v, p, sizeof v);
+			return v;
+		}
+		else
+			return p[0] | (uint32_t(p[1]) << 16);
+	}
+	static void halves_write(uint16_t *p, uint32_t v)
+	{
+		if constexpr (std::endian::native == std::endian::little)
+			std::memcpy(p, &v, sizeof v);
+		else
+		{
+			p[0] = uint16_t(v);
+			p[1] = uint16_t(v >> 16);
+		}
+	}
 	uint32_t dm_read32(uint32_t a)
 	{
 		if (const uint32_t o = a - 0xC000; o < 0x2000)
-			return blk[1][o * 2] | (uint32_t(blk[1][o * 2 + 1]) << 16);
+			return halves_read(&blk[1][size_t(o) * 2]);
 		if (const uint32_t o = a - 0x8000; o < 0x2000)
 			return uint32_t(pmem[o].word >> 16);
 		return dm_read32_slow(a);
@@ -295,8 +368,7 @@ private:
 		{
 			if (const uint32_t o = a - 0xC000; o < 0x2000)
 			{
-				blk[1][o * 2] = uint16_t(d);
-				blk[1][o * 2 + 1] = uint16_t(d >> 16);
+				halves_write(&blk[1][size_t(o) * 2], d);
 				return;
 			}
 			if (const uint32_t o = a - 0x8000; o < 0x2000)
@@ -324,8 +396,10 @@ private:
 	ATTR_NOINLINE void SET_UREG_slow(int ureg, uint32_t data);
 	void SHIFT_OPERATION_IMM(int shiftop, int data, int rn, int rx);
 	ATTR_NOINLINE void COMPUTE(uint32_t opcode);
+	ATTR_FORCE_INLINE void compute_any(uint32_t opcode);
 	ATTR_FORCE_INLINE void compute_fast(uint32_t opcode);	// the float multiply/add forms inline, the rest in COMPUTE
 	void check_interrupts();
+	void irq_changed() { m_run_stop = pmem; }	// for everything that changes irq_pending while instructions execute
 	void PUSH_PC();
 	uint32_t POP_PC();
 	uint32_t TOP_PC();
@@ -385,26 +459,43 @@ private:
 	template <auto F> static void fop_old(adsp21062_device *d, pm_cell *cell);	// a sharcop_* handler as a fast_op
 	template <auto F> static void fop_call(adsp21062_device *d, pm_cell *cell);	// a fop_* member as a fast_op
 	static void fop_decode(adsp21062_device *d, pm_cell *cell);
+	static void fop_wait_jump(adsp21062_device *d, pm_cell *cell);
 	static void fop_unimplemented(adsp21062_device *d, pm_cell *cell);
-	fast_op decode_fast(uint64_t op, bool &_simple) const;
-	template <int K> ATTR_FORCE_INLINE void compute_k(uint32_t opcode);
-	template <int K, bool T> ATTR_FORCE_INLINE void fop_compute(uint64_t op);
-	template <int K, bool DMD, bool PMD> ATTR_FORCE_INLINE void fop_dm_pm(uint64_t op);
-	template <int K, bool POST, bool G, bool D, bool DREG> ATTR_FORCE_INLINE void fop_ureg_dmpm(uint64_t op);
-	template <int K, bool PM, bool WR, bool U> ATTR_FORCE_INLINE void fop_immmod(uint64_t op);
-	template <int K, bool SD, bool DD> ATTR_FORCE_INLINE void fop_ureg2ureg(uint64_t op);
+	fast_op decode_fast(uint64_t op, bool &_simple, pm_args &_args) const;
+	static void leaf_compute_args(pm_args &args, int k, uint32_t compute);
+	template <uint32_t Sel, uint32_t Mask> static void compute_op(adsp21062_device *d, uint32_t compute);
+	static void compute_op_any(adsp21062_device *d, uint32_t compute);
+	static compute_fn compute_fn_of(uint32_t compute);
+	template <int K> ATTR_FORCE_INLINE void compute_k(uint32_t opcode, const pm_args &args);
+	template <int K, bool T> ATTR_FORCE_INLINE void fop_compute(uint64_t op, const pm_args &args);
+	template <int K, bool DMD, bool PMD> ATTR_FORCE_INLINE void fop_dm_pm(uint64_t op, const pm_args &args);
+	template <int K, bool POST, bool G, bool D, bool DREG> ATTR_FORCE_INLINE void fop_ureg_dmpm(uint64_t op, const pm_args &args);
+	template <int K, bool PM, bool WR, bool U> ATTR_FORCE_INLINE void fop_immmod(uint64_t op, const pm_args &args);
+	template <int K, bool SD, bool DD> ATTR_FORCE_INLINE void fop_ureg2ureg(uint64_t op, const pm_args &args);
 	// ... and their leaf forms: data registers, internal RAM and the inline compute operations only
 	ATTR_FORCE_INLINE uint32_t ram_read(uint32_t a) const;
 	ATTR_FORCE_INLINE void ram_write(uint32_t a, uint32_t v);
 	static ATTR_FORCE_INLINE bool fmul_plain(uint32_t x, uint32_t y, uint32_t &r, uint32_t &a);
 	template <bool Sub> static ATTR_FORCE_INLINE bool faddsub_plain(uint32_t x, uint32_t y, uint32_t &r, uint32_t &a);
-	template <int K> static ATTR_FORCE_INLINE bool compute_plain(sharc_internal_state &c, uint32_t opcode);
-	template <class DAG> static ATTR_FORCE_INLINE void post_modify(DAG &dag, int i, uint32_t mod);
+	static ATTR_FORCE_INLINE bool product_plain(uint32_t r, uint32_t &a);
+	static ATTR_FORCE_INLINE bool sum_plain(uint32_t r, uint32_t &a);
+	template <int K> static ATTR_FORCE_INLINE bool compute_check(const sharc_internal_state &c, const leaf_arg *a, uint32_t &f, uint32_t &r, uint32_t &r2);
+	template <int K> static ATTR_FORCE_INLINE void compute_commit(sharc_internal_state &c, const leaf_arg *a, uint32_t f, uint32_t r, uint32_t r2);
+	template <int K> static ATTR_FORCE_INLINE bool compute_plain(sharc_internal_state &c, const leaf_arg *a);
+	template <class DAG> static ATTR_FORCE_INLINE void post_modify(DAG &dag, unsigned i, uint32_t at, uint32_t mod);
 	template <int K> static void lop_compute(adsp21062_device *d, pm_cell *cell);
 	template <int K, bool DMD, bool PMD> static void lop_dm_pm(adsp21062_device *d, pm_cell *cell);
-	template <int K, bool POST, bool G, bool D> static void lop_dreg_dmpm(adsp21062_device *d, pm_cell *cell);
-	template <int K, bool PM, bool WR, bool U> static void lop_immmod(adsp21062_device *d, pm_cell *cell);
+	ATTR_FORCE_INLINE bool outer_addr(uint32_t a, bool write) const;
+	ATTR_FORCE_INLINE uint32_t outer_read(uint32_t a) const;
+	ATTR_FORCE_INLINE void outer_write(uint32_t a, uint32_t v);
+	template <int K, bool POST, bool G, bool D, bool Outer = false> static void lop_dreg_dmpm(adsp21062_device *d, pm_cell *cell);
+	template <int K, bool PM, bool WR, bool U, bool Outer = false> static void lop_immmod(adsp21062_device *d, pm_cell *cell);
 	template <int K> static void lop_dreg2dreg(adsp21062_device *d, pm_cell *cell);
+	static void lop_compute_other(adsp21062_device *d, pm_cell *cell);
+	template <bool PM, bool WR, bool U> static void lop_immmod_other(adsp21062_device *d, pm_cell *cell);
+	bool fir_loop(const pm_cell *cell) const;
+	ATTR_NOINLINE uint32_t fir_passes(pm_cell *cell, uint32_t top, uint32_t room);
+	ATTR_NOINLINE void wait_loop(uint32_t pc);
 	ATTR_NOINLINE bool run_simple();
 
 	// Float add/subtract/multiply without side effects: return the result and OR the ASTAT/STKY bits they raise into
@@ -476,7 +567,7 @@ private:
 	inline uint32_t compute_mrf_plus_mul_ssin(int rx, int ry);
 	inline uint32_t compute_mrb_plus_mul_ssin(int rx, int ry);
 	ATTR_FORCE_INLINE void compute_fmul(int fn, int fx, int fy);
-	void compute_mul_generic(int op, int rn, int rx, int ry);
+	ATTR_FORCE_INLINE void compute_mul_generic(int op, int rn, int rx, int ry);
 	void compute_multi_fixed(int multiop, int rm, int rxm, int rym, int ra, int rxa, int rya);
 	void compute_avg_fixed(int rn, int rx, int ry);
 	void compute_trunc(int rn, uint32_t fbits, bool);
@@ -507,6 +598,11 @@ private:
 	inline void compute_multi_mr_to_reg(int ai, int rk);
 	inline void compute_multi_reg_to_mr(int ai, int rk);
 
+	// For wait_loop: the processor's state after the last pass of a loop that may be a wait, the jump that ended that
+	// pass (0: none yet in this slice) and the count the pass left. (Last in the device: rarely touched.)
+	core_block m_wait_core;
+	uint32_t m_wait_pc = 0;
+	int m_wait_icount = 0;
 };
 
 

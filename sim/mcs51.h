@@ -43,11 +43,18 @@ namespace mcs51
 		void setXWrite(XWrite&& _f) { m_xwrite = std::move(_f); }
 		void setSfrWritten(SfrWritten&& _f) { m_sfrWritten = std::move(_f); }
 
-		uint8_t sfrValue(uint8_t _a) const { return m_sfr[_a - 0x80]; }
-		void setSfrValue(uint8_t _a, uint8_t _v) { m_sfr[_a - 0x80] = _v; }
+		uint8_t sfrValue(uint8_t _a) const { return timerCount(_a) ? timerByte(_a) : m_sfr[_a - 0x80]; }
+		void setSfrValue(uint8_t _a, uint8_t _v)
+		{
+			const bool timer = timerSfr(_a);
+			if (timer) timersSync();
+			m_sfr[_a - 0x80] = _v;
+			if (timer) timersPlan();
+			attend();
+		}
 		std::vector<uint8_t>& xram() { return m_xram; }
 		// interrupt request lines beyond the four classic ones: Dallas-style vectors (serial 0x23, timer 2 0x2B, ...)
-		void setExtraIrq(uint16_t _vector, bool _pending) { if (_pending) m_extraIrq |= irqBit(_vector); else m_extraIrq &= ~irqBit(_vector); }
+		void setExtraIrq(uint16_t _vector, bool _pending) { if (_pending) m_extraIrq |= irqBit(_vector); else m_extraIrq &= ~irqBit(_vector); attend(); }
 
 		// The A5-prefixed direct forms reach a second SFR bank (80h..FFh). The firmware runs a serial transmitter there:
 		// alt 81h = transmit data, alt 80h bit 1 = transmit done (interrupt 0x43, enabled by E8h.2).
@@ -89,6 +96,8 @@ namespace mcs51
 
 		uint8_t regAddr(int _n) { return static_cast<uint8_t>((psw() & 0x18) + _n); }
 		uint8_t& reg(int _n) { return m_iram[regAddr(_n)]; }
+		uint8_t& indirect(int _i) { return m_iram[reg(_i)]; }	// @Ri
+		uint8_t operand(uint8_t _lo);
 
 		// direct addressing: below 0x80 internal RAM, above it the SFRs. _rmw: read-modify-write instructions
 		// read a port's latch, all others its pins
@@ -112,6 +121,28 @@ namespace mcs51
 		void timersAnyMode(int _cycles);
 		bool interrupts();
 		bool interruptEntry();
+		bool preStep();
+
+		// Before an instruction step() has things to look at that are nearly always idle: the A5 prefix, the two
+		// transmit countdowns, the interrupt requests. m_slow is false only while all of them are known to be idle:
+		// no prefix in effect or coming, both countdowns zero, and (m_irqIdle) no request noted in m_extraIrq and none
+		// of the flags that ask for an interrupt set (in TCON, SCON, T2CON and the second bank's 80h). Whatever can
+		// change one of these says so: attend() for a request flag, m_slow alone for the others.
+		void attend() { m_slow = true; m_irqIdle = false; }
+		// SFRs that have a request flag, or start a transmit countdown when written
+		static bool attendSfr(uint8_t _a) { return _a == TCON || _a == SCON || _a == SBUF || _a == T2CON; }
+
+		// Timers 0 and 1 are not counted at every instruction while both are 16 bit counters: TLx and THx in m_sfr are
+		// then as of m_timerAt machine cycles, and m_timerDue is when the first running one overflows (TF has to
+		// appear with that instruction). Reading a count adds what has passed (timerByte); before TCON, TMOD or a
+		// count changes they are brought up to date (timersSync) and afterwards planned again (timersPlan). In any
+		// other mode m_timerDue is zero and they are counted after every instruction as before.
+		static bool timerSfr(uint8_t _a) { return static_cast<uint8_t>(_a - TCON) < 6; }	// TCON, TMOD, TL0, TL1, TH0, TH1
+		static bool timerCount(uint8_t _a) { return static_cast<uint8_t>(_a - TL0) < 4; }	// TL0, TL1, TH0, TH1
+		uint8_t timerByte(uint8_t _a) const;
+		void timersSync();
+		void timersPlan();
+		void timersDue();
 
 		std::vector<uint8_t> m_code;
 		std::array<uint8_t, 256> m_iram{};
@@ -140,13 +171,15 @@ namespace mcs51
 
 		uint16_t m_pc = 0;
 		uint64_t m_cycles = 0;
+		uint64_t m_timerAt = 0, m_timerDue = 0;
+		bool m_slow = true, m_irqIdle = false;
 		int m_inService = -1;			// priority level being served, -1 none
 		std::array<int, 2> m_serviceStack{-1, -1};
 		int m_serviceDepth = 0;
 
 		static uint32_t irqBit(uint16_t _vector) { return 1u << ((_vector - 3) / 8); }
-		uint8_t xread(uint16_t _a) { uint8_t v; if (m_xread && m_xread(_a, v)) return v; return m_xram[_a]; }
-		void xwrite(uint16_t _a, uint8_t _v) { if (m_xwrite && m_xwrite(_a, _v)) return; m_xram[_a] = _v; }
+		uint8_t xread(uint16_t _a);
+		void xwrite(uint16_t _a, uint8_t _v);
 
 		uint32_t m_extraIrq = 0;
 		std::array<uint16_t, 256> m_pcRing{};

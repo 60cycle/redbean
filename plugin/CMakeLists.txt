@@ -44,8 +44,9 @@ juce_add_plugin(Redbean
 set(SIM ${CMAKE_CURRENT_SOURCE_DIR}/../sim)
 set(SIM_SOURCES ${SIM}/podmachine.cpp ${SIM}/poddsp.cpp ${SIM}/mcs51.cpp
 	${SIM}/sharc/sharc_core.cpp ${SIM}/sharc/sharcops_table.cpp ${SIM}/sharc/sharc_dasm.cpp)
-# the emulators are the hot path: optimise them even in Debug, and keep MAME's warnings out of the build log
-set_source_files_properties(${SIM_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/O2;/w>$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O3;-w>")
+# the emulators are the hot path: optimise them even in Debug, and keep MAME's warnings out of the build log. Their
+# functions start on a cache line: most are instruction handlers called through a pointer (measured: re/PERF-LOG.md, 16)
+set_source_files_properties(${SIM_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/O2;/w>$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O3;-w;-falign-functions=64>")
 target_sources(Redbean PRIVATE Source/Plugin.cpp ${SIM_SOURCES})
 target_include_directories(Redbean PRIVATE ${SIM} ${SIM}/sharc)
 juce_add_binary_data(RedbeanUi SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../ui/index.html)
