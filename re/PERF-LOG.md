@@ -963,6 +963,7 @@ Other compilers (in a Debian 12 container; ARM64 built by cross compilers and ru
 | GCC 12.2 and Clang 16 for ARM64 | build; baseline, experiment 14 and final give the same hashes as each other (two of the four sessions run: `tour default`, `panel ftz`) |
 | every source in `sim/` with Clang 16 (both targets) and GCC 11 | compiles |
 | the plugin's standalone target, GCC 15.2 with LTO | builds and links (not run) |
+| the plugin in the repository's CI: Visual Studio 2022; Apple's Clang, one binary for arm64 and x86_64; GCC 11 | builds (not run). MSVC needed one fix: it does not look a nested type up in its class in the name of a conversion function defined outside the class |
 
 No fused multiply-add in any of the DSP's functions on ARM64, with either compiler (the one such instruction in
 the emulator is in `PodMachine::frame`, the tap light's average, in the baseline too).
@@ -977,9 +978,8 @@ bench's full-scale plucks clip: not looked at), and the two platforms emulate th
 in the ADSP-21065L manual, not looked up here; changing it changes the output, which this work must not do.
 
 Not verified:
-- MSVC: nothing was compiled with it here (no Windows at hand; the repository's CI builds it on a push);
-- ARM64 on real hardware, and macOS with Apple's Clang: only the cross builds under emulation, and no timing at
-  all on ARM64;
+- MSVC and Apple's Clang beyond building: nothing was run on Windows or macOS, so no oracle and no timing there;
+- ARM64 on real hardware: only the cross builds under emulation, and no timing at all on ARM64;
 - the plugin in a host: its test host is not to be run; only the build of the standalone target was checked;
 - the cost on other x86-64 processors.
 
