@@ -373,6 +373,7 @@ void adsp21062_device::run(int cycles)
 {
 	sharc_internal_state &c = *m_core;
 	c.icount = cycles;
+	m_wait_pc = 0;	// see wait_loop
 	if (c.idle && c.irq_pending == 0) { c.icount = 0; return; }
 	if (c.irq_pending != 0) { check_interrupts(); c.idle = 0; }
 

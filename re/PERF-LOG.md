@@ -761,3 +761,107 @@ mechanics; it showed in the histogram by address, not in the profile by function
 of instructions cost 1 to 2 % more cycles, once for a value that went through the stack and once because a rare
 way out next to the dispatch loop changed that loop's register allocation: after a change next to `run_simple`,
 compare its machine code with the last kept build.
+
+### 15. The firmware's waits (kept: a save -57 % cycles, a program change -5 %; its dearest 512 frames -27 %)
+
+The goal for the cost per frame is met after experiment 14 (-31.0 % cycles against the baseline, two runs), so the
+next thing in the brief: the worst-case block. A preset's dearest 64 frames are 10 to 13 % above its mean (preset
+5: 1.58 million cycles). A program change's cost 2.50 million and a save's 2.22 million: the peaks are where the unit
+does something else as well. Measured over time, in windows of 16 frames (scratch modes of the bench tool, not
+kept):
+
+- a program change: 17 ms (670 frames) at 34 500 cycles a frame where the preset before it took 16 000, then the
+  set-up of the new tone with peaks of 40 000 to 46 000 for 0.4 to 1.2 ms;
+- a save (SAVE pressed twice): 5.7 s at 31 700 cycles a frame;
+- the same again some seconds after any change to a parameter, when the firmware writes its edit buffer to the
+  flash by itself.
+
+In the DSP's histogram by address the long plateaus are three loops of three instructions:
+
+| at | the loop | when |
+|---|---|---|
+| 0x95D3 | `R0 = DM(0x2, I0); F0 = F1 - F0; IF LT JUMP 0x95D3` | while the old tone fades out, before a program change |
+| 0x896B | `R0 = DM(0x2, I0); F0 = F0 - F1; IF GT JUMP 0x896B` | likewise, in the tuner's and other switches |
+| 0x9330 | `R0 = DM(0xC293); R0 = R0 OR R0; IF NE JUMP 0x9330` | while the flash is programmed, a word per timer interrupt |
+
+A DSP that waits executes all 1536 cycles of its slice (playing, it executes 660 to 1140 instructions and idles),
+at 62 host cycles a pass. Hypothesis: a wait that is recognised costs what the idle rest of a slice costs: nothing.
+Expected: a save at the cost of the lightest preset (14 000 cycles a frame instead of 32 000), a program change's
+first 17 ms likewise, which is 670 of the 9766 frames between two changes in the `switch` row: -6 %.
+
+Exactness. The loop's instructions only compute and read internal RAM into data registers, so a pass changes
+nothing but the processor's own state, and that state alone decides what the next pass does: nothing outside the
+DSP changes during `run()`, and an interrupt that was not taken in one pass is not taken in the next. So when a pass
+ends in exactly the state the pass before it ended in (the whole state structure compared, the cycle count aside),
+every further pass of the slice does too, and the whole passes left in the slice are taken off the count; a rest of
+a pass runs as ever. Nothing is assumed about what the loop waits for. Not when a trace hook is set, so `diff`
+compares the skip with the plain interpreter. (The baseline already did this for a jump to itself, the kernel's
+wait for the host.)
+
+Three forms:
+
+- The check in the dispatch loop's generic step, next to the baseline's check for a jump to itself (`pc - target
+  <= 3` instead of `target == pc`): the gains below, but 105 to 120 host instructions a frame more on every preset
+  (+0.13 to +0.19 %), as the check grew from two to five instructions in three inlined copies. Discarded.
+- The jump's own handler, chosen when the instruction is decoded (a direct jump to one of the three instructions
+  before it): the generic step is the baseline's again; 18 to 34 instructions a frame more (+0.02 to +0.06 %), all
+  from the main loop's `JUMP 0x826F`, which is such a jump and is declined once a frame.
+- Only jumps on a condition: 4 instructions a frame more (+0.01 %). Kept.
+
+Steady state. The second form read 1 % dearer in cycles on the presets, with 30 instructions a frame more: by round
++0.97 %, +1.16 % and +0.31 % (means of three runs of 8 rounds; lower in 2 of 8 each time). Two builds to tell code
+from data: experiment 14's code with the new members in the device +0.29 % (median -0.02 %), the new code with its
+data outside the device +1.28 % (median). So it is the code, of which next to nothing executes: a matter of where
+the functions lie. Checked by moving them: the same two sources built with functions aligned to 16 (the default),
+32 and 64 bytes, six builds in one run of 8 rounds:
+
+| functions aligned to | `all`, kept form against experiment 14 (by round: mean, median; by lowest values) |
+|---|---|
+| 16 | +1.04 %, +0.94 %; +0.98 % |
+| 32 | -0.26 %, -0.59 %; -0.49 % |
+| 64 | +0.30 %, -0.10 %; -0.13 % |
+
+No cost that belongs to the change: the default layout of this one build is 1 % unlucky. (That functions aligned
+to 64 are cheaper for both sources is experiment 16.)
+
+Against experiment 14, default alignment and aligned to 64 (`bench_ab.py --rounds 8 --reps 3 --seconds 3`, lowest
+values; instructions are the same in both):
+
+| row | instructions/frame | cycles/frame, 16 | cycles/frame, 64 |
+|---|---|---|---|
+| p06 | 58 195 -> 58 198 (+0.01 %) | 14 479 -> 14 551 (+0.5 %) | 14 191 -> 14 162 (-0.2 %) |
+| p00 | 66 091 -> 66 095 (+0.01 %) | 16 042 -> 16 194 (+0.9 %) | 15 865 -> 15 868 (+0.0 %) |
+| p17 | 73 309 -> 73 313 (+0.01 %) | 17 987 -> 18 192 (+1.1 %) | 17 825 -> 17 835 (+0.1 %) |
+| p43 | 76 813 -> 76 816 (+0.00 %) | 19 207 -> 19 431 (+1.2 %) | 19 086 -> 18 993 (-0.5 %) |
+| p05 | 91 389 -> 91 393 (+0.00 %) | 22 493 -> 22 743 (+1.1 %) | 22 319 -> 22 386 (+0.3 %) |
+| all | 73 159 -> 73 163 (+0.01 %) | 18 063 -> 18 241 (+1.0 %) | 17 883 -> 17 860 (-0.1 %) |
+| **switch** | 78 287 -> 73 411 (-6.2 %) | **19 556 -> 18 597 (-4.9 %)** | **19 248 -> 18 179 (-5.6 %)** |
+| **save** | 146 776 -> 57 917 (-60.5 %) | **32 341 -> 13 969 (-56.8 %)** | **31 898 -> 13 580 (-57.4 %)** |
+
+Worst case, cycles (default alignment; aligned to 64 in brackets):
+
+| row | dearest 64 frames | dearest 512 frames |
+|---|---|---|
+| switch | 2 500 965 -> 2 266 358, -9.4 % (-10.5 %) | 17 591 153 -> 12 826 595, -27.1 % (-28.1 %) |
+| save | 2 221 016 -> 1 020 068, -54.1 % (-54.3 %) | 17 238 715 -> 7 587 335, -56.0 % (-56.6 %) |
+
+The second form measured the same in three earlier runs (save -56.5 %, -56.8 % and -56.6 %, switch -4.3 %, -4.4 %
+and -4.4 %, dearest 512 frames of a program change -26.9 %). What is left in a program change's dearest 64 frames is
+the set-up of the new tone: code spread over 1100 to 1800 addresses that runs once, with no loop to take out.
+
+Exactness:
+- oracle, quick and full: identical;
+- a build that does not skip but notes what the skip claims and compares: in the quick oracle's four sessions
+  269 394 slices with a skip (366 million DSP instructions), all 122 million passes after the decision found in
+  the same state as the pass before, every slice with the claimed number of passes and the claimed end; the oracle
+  identical in that build too;
+- `diff` against the plain interpreter, ten runs: the three presets and the panel session (`diff panel`: knobs,
+  models, tuner and a save, new for this), in both float modes, with an interrupt line changing at every 97th and
+  7th write (line 29) and every 61st (line 8), and with `poison`: all the same.
+
+Memory: 3 KB more in every instance (a copy of the processor state: `sizeof(PodMachine)` 378 976 -> 382 064).
+
+Learned: the worst case was not in the interpreter at all but in what the emulated program does when it has
+nothing to do, and it took a measurement over time to see it: neither the profile by function nor the mean per
+frame shows a plateau. And a second time (after 14) a cost of 1 % turned out to be the layout of one build: before
+believing a difference of that size between two sources, build both a second way.

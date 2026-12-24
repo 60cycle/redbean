@@ -459,6 +459,7 @@ private:
 	template <auto F> static void fop_old(adsp21062_device *d, pm_cell *cell);	// a sharcop_* handler as a fast_op
 	template <auto F> static void fop_call(adsp21062_device *d, pm_cell *cell);	// a fop_* member as a fast_op
 	static void fop_decode(adsp21062_device *d, pm_cell *cell);
+	static void fop_wait_jump(adsp21062_device *d, pm_cell *cell);
 	static void fop_unimplemented(adsp21062_device *d, pm_cell *cell);
 	fast_op decode_fast(uint64_t op, bool &_simple, pm_args &_args) const;
 	static void leaf_compute_args(pm_args &args, int k, uint32_t compute);
@@ -494,6 +495,7 @@ private:
 	template <bool PM, bool WR, bool U> static void lop_immmod_other(adsp21062_device *d, pm_cell *cell);
 	bool fir_loop(const pm_cell *cell) const;
 	ATTR_NOINLINE uint32_t fir_passes(pm_cell *cell, uint32_t top, uint32_t room);
+	ATTR_NOINLINE void wait_loop(uint32_t pc);
 	ATTR_NOINLINE bool run_simple();
 
 	// Float add/subtract/multiply without side effects: return the result and OR the ASTAT/STKY bits they raise into
@@ -596,6 +598,11 @@ private:
 	inline void compute_multi_mr_to_reg(int ai, int rk);
 	inline void compute_multi_reg_to_mr(int ai, int rk);
 
+	// For wait_loop: the processor's state after the last pass of a loop that may be a wait, the jump that ended that
+	// pass (0: none yet in this slice) and the count the pass left. (Last in the device: rarely touched.)
+	core_block m_wait_core;
+	uint32_t m_wait_pc = 0;
+	int m_wait_icount = 0;
 };
 
 

@@ -174,6 +174,16 @@ void adsp21062_device::fop_call(adsp21062_device *d, pm_cell *cell)
 	(d->*F)(cell->word, d->notes_of(cell));
 }
 
+// A direct jump on a condition to one of the WAIT_SPAN instructions before it, and nothing else: not a call, no loop
+// abort, not delayed, no interrupt cleared. It may be the end of a wait: see wait_loop. (Without a condition it is
+// the end of a loop that goes round for other reasons, as the firmware's main loop does once a frame.)
+static constexpr uint32_t WAIT_SPAN = 3;
+static constexpr bool wait_jump(uint64_t op, uint32_t pc)
+{
+	return ((op >> 39) & 0x1ff) == 0x0c && !(op & (1ULL << 38 | 1ULL << 26 | 1ULL << 24)) && op_get_cond(op) != 0x1f
+		&& pc - uint32_t(op & 0xffffff) - 1 < WAIT_SPAN;
+}
+
 // What every program memory word starts as, and goes back to when it is written. (The cell comes as an argument
 // because the core's pc is not always the instruction's address: at a loop end it is already the loop's top.)
 void adsp21062_device::fop_decode(adsp21062_device *d, pm_cell *cell)
@@ -182,7 +192,20 @@ void adsp21062_device::fop_decode(adsp21062_device *d, pm_cell *cell)
 	cell->fn = d->decode_fast(cell->word, simple, d->pm_arg[cell - d->pmem]);
 	if (simple)
 		cell->word |= PM_SIMPLE;
+	else if (wait_jump(cell->word, 0x8000 + uint32_t(cell - d->pmem)))
+		cell->fn = &adsp21062_device::fop_wait_jump;
 	cell->fn(d, cell);
+}
+
+// Such a jump: the jump, and once it has been taken what wait_loop makes of the loop that it closes. (Not when
+// tracing: the hook is there to see every instruction.)
+void adsp21062_device::fop_wait_jump(adsp21062_device *d, pm_cell *cell)
+{
+	sharc_internal_state &c = *d->m_core;
+	c.opcode = cell->word & 0xffffffffffffULL;
+	d->sharcop_direct_jump();
+	if (c.daddr == uint32_t(c.opcode & 0xffffff) && !d->trace)
+		d->wait_loop(0x8000 + uint32_t(cell - d->pmem));
 }
 
 /* compute (sharcop_compute) */
@@ -967,3 +990,49 @@ adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simp
 #undef LOP_EACH_K
 #undef FOP_BB
 #undef FOP_EACH_K
+
+// A wait in a short loop. The firmware has three: while a tone fades out before the next one is set up (0x95D3:
+// R0 = DM(0x2, I0), F0 = F1 - F0, IF LT JUMP 0x95D3), a like one at 0x896B, and while the flash is programmed word by
+// word from the timer interrupt (0x9330: R0 = DM(0xC293), R0 = R0 OR R0, IF NE JUMP 0x9330). They go round for the
+// rest of the slice, slice after slice, until an interrupt handler changes what they read.
+//
+// Here the instruction at 'pc' was a jump back as wait_jump has it, it has just been taken, and the next instruction
+// is at its target. If the instructions in between only compute and read internal RAM into data registers, a pass
+// changes nothing but the processor's own state, and that state alone decides what the next pass does: nothing
+// outside the DSP changes during run(), and an interrupt that was not taken in one pass is not taken in the next. So
+// when a pass ends in the very state it began in, every further pass of this slice does too. The whole passes that
+// are left in the slice are then taken off the count; if the slice ends inside a pass, the instructions up to there
+// run as ever.
+void adsp21062_device::wait_loop(uint32_t pc)
+{
+	sharc_internal_state &c = *m_core;
+	const uint32_t top = c.daddr, len = pc - top + 1;	// a pass: the instructions before the jump, and the jump
+	if (top - 0x8000 >= 0x2000 || c.faddr != top + 1 || c.nfaddr != top + 2)
+		return;
+	for (uint32_t a = top; a != pc; ++a)
+	{
+		const uint64_t w = pmem[a - 0x8000].word;
+		const bool dreg = ((w >> 32) & 0xf0) == 0;	// the register of a move is a data register
+		if (((w >> 40) & 0xff) == 0x01)	// IF condition, compute
+			continue;
+		if ((w & 0xf100'0000'0000ULL) == 0xa000'0000'0000ULL && dreg && ram_addr(c.dag1.i[(w >> 41) & 7] + uint32_t(w)))	// ureg = DM(I + offset)
+			continue;
+		if (((w >> 40) & 0xff) == 0x10 && dreg && ram_addr(uint32_t(w)))	// ureg = DM(address)
+			continue;
+		return;
+	}
+	// the state after this pass against the state after the one before it, if that is what was kept
+	const int icount = c.icount;
+	c.icount = 0;	// the one thing that differs from pass to pass
+	if (m_wait_pc == pc && m_wait_icount - icount == int(len) && std::memcmp(m_wait_core.room, &c, sizeof c) == 0)
+	{
+		const uint32_t left = uint32_t(icount) - 1;	// the instructions of the slice after this one
+		c.icount = int(1 + left % len);
+		m_wait_pc = 0;
+		return;
+	}
+	std::memcpy(m_wait_core.room, &c, sizeof c);
+	m_wait_pc = pc;
+	m_wait_icount = icount;
+	c.icount = icount;
+}
