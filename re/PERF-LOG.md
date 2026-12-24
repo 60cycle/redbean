@@ -385,3 +385,51 @@ pointers (the device, the core, the cell, the cell's notes) and, across the comp
 two forms each. Doing the memory accesses only after the compute operation is in the core would free them, but
 then an address outside internal RAM can no longer be handed to MAME's handler untouched: it needs a second
 function for the rest of the instruction. About 2 % of the instructions; not done here.
+
+### 8. The 8051's work around every instruction (kept: -6.9 % instructions, -4.8 to -5.4 % cycles)
+
+Profile after experiment 7 (preset 5): `mcs51::Cpu::step()` 11.1 % of the cycles, 10 387 of 111 234 host
+instructions a frame for 94 instructions of the 8051. By address (`annot.py`): 85 % of that is the same for every
+instruction and only 15 % the instruction itself. Per step, in host instructions: the interrupt check 24 (it works
+out the request bits from four flag registers and stores them, every time), both timers 23 (read, add, compare,
+write back, each), a closure for three helper lambdas 9, a stack guard 5, the prefix flag and two transmit
+countdowns 8, fetch and dispatch 15, the address ring 5.
+
+Hypothesis: nearly all of it can wait until something happens. Expected: 45 fewer host instructions a step, 4 %
+of all, and 2 % of the cycles.
+
+Change, in three steps (preset 5, instructions per frame):
+- The helper lambdas became member functions and the external bus access went out of line, which takes the closure
+  and the stack guard out of `step()` (a call through a `std::function` takes the address of its arguments):
+  111 234 -> 110 125.
+- (Tried in between: the interrupt check with an early exit on its five conditions, the prefix and the countdowns
+  behind a test each: 110 125 -> 109 785 only. The compiler loads all five anyway.)
+- One flag, `m_slow`, says whether anything before the instruction needs looking at: the prefix, a countdown, a
+  possible interrupt request. It is false only while all are known idle, and every place that can change one of
+  them sets it (`attend()`: a write to TCON, SCON, SBUF, T2CON or the second SFR bank, a timer overflow, a change
+  from outside). The work itself is unchanged, in `preStep()`. The timers are counted when they are looked at:
+  while both are 16-bit counters the registers stay as they were at the last look, a read adds the cycles since,
+  a write to them, TCON or TMOD counts first, and `step()` compares the cycle count with the cycle of the next
+  overflow, where TF has to appear. In any other timer mode they are counted after every instruction as before.
+  110 125 -> 105 087.
+
+`step()` is 31 host instructions around the instruction now, from about 100.
+
+Against experiment 7 (`bench_ab.py --rounds 5 --reps 3 --seconds 3`, two runs; load average 40 to 60):
+
+| preset | instructions/frame | cycles/frame, two runs |
+|---|---|---|
+| p06 | 68 892 -> 62 725 (-9.0 %) | -7.0 %, -7.0 % |
+| p00 | 83 290 -> 77 101 (-7.4 %) | -6.8 %, -5.8 % |
+| p17 | 91 137 -> 84 977 (-6.8 %) | -4.7 %, -4.7 % |
+| p43 | 95 377 -> 89 223 (-6.5 %) | -4.7 %, -4.1 % |
+| p05 | 111 235 -> 105 085 (-5.5 %) | -3.7 %, -3.3 % |
+| switch | 94 194 -> 88 372 (-6.2 %) | -4.8 %, -3.7 % |
+| **all** | **89 986 -> 83 822 (-6.9 %)** | **-5.4 %** (22 257 -> 21 054), **-4.8 %** (22 115 -> 21 044) |
+
+Oracle: quick and full identical (it hashes the 8051's cycle count, RAM and every SFR, the timer registers as the
+program would read them, every 0x2000 frames and at the end).
+
+The dearest 64 frames did not change (-1.9 % to +1.2 %, inside their noise). Counted in an instrumented copy: 4 to
+5 % of the steps still take the slow path, and they come in stretches: while the second serial port (MIDI out)
+sends a byte its countdown runs for 1000 steps, and those are the dear blocks now.

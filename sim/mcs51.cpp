@@ -1,5 +1,13 @@
 #include "mcs51.h"
 
+#include <algorithm>
+
+#if defined(_MSC_VER)
+#define MCS51_NOINLINE __declspec(noinline)
+#else
+#define MCS51_NOINLINE __attribute__((noinline))
+#endif
+
 namespace mcs51
 {
 	namespace
@@ -41,6 +49,9 @@ namespace mcs51
 		m_pc = 0;
 		m_inService = -1;
 		m_serviceDepth = 0;
+		m_timerAt = m_cycles;
+		timersPlan();
+		attend();
 		for (int p = 0; p < 4; ++p)
 			if (m_latchWritten) m_latchWritten(p, 0xff);
 	}
@@ -51,6 +62,8 @@ namespace mcs51
 			return m_iram[_a];
 		if (m_alt)
 			return m_altSfr[_a - 0x80];
+		if (timerCount(_a))
+			return timerByte(_a);
 		if (_a == PSW)
 		{
 			// P: parity of the accumulator, kept up to date on read
@@ -77,6 +90,7 @@ namespace mcs51
 		}
 		if (m_alt)
 		{
+			attend();	// (80h has a request flag, 81h starts a countdown)
 			m_altSfr[_a - 0x80] = _v;
 			if (_a == 0x81)
 			{
@@ -104,7 +118,14 @@ namespace mcs51
 			std::swap(m_sfr[0x82 - 0x80], m_sfr[0x84 - 0x80]);
 			std::swap(m_sfr[0x83 - 0x80], m_sfr[0x85 - 0x80]);
 		}
+		if (attendSfr(_a))
+			attend();
+		const bool timer = timerSfr(_a);
+		if (timer)
+			timersSync();
 		sfr(_a) = _v;
+		if (timer)
+			timersPlan();
 		if (_a == SBUF)
 		{
 			if (m_tx) m_tx(_v);
@@ -114,6 +135,23 @@ namespace mcs51
 		const int port = sfrPort(_a);
 		if (port >= 0 && m_latchWritten)
 			m_latchWritten(port, _v);
+	}
+
+	// The external data bus. Not inline: a call through a std::function takes the address of its arguments, and step()
+	// with such a call in it gets a stack guard that it then pays for at every instruction.
+	MCS51_NOINLINE uint8_t Cpu::xread(const uint16_t _a)
+	{
+		uint8_t v;
+		if (m_xread && m_xread(_a, v))
+			return v;
+		return m_xram[_a];
+	}
+
+	MCS51_NOINLINE void Cpu::xwrite(const uint16_t _a, const uint8_t _v)
+	{
+		if (m_xwrite && m_xwrite(_a, _v))
+			return;
+		m_xram[_a] = _v;
 	}
 
 	bool Cpu::readBit(const uint8_t _bit, const bool _rmw)
@@ -150,8 +188,9 @@ namespace mcs51
 		acc() = static_cast<uint8_t>(r);
 	}
 
-	// Runs after every instruction. Both timers as 16 bit counters is what these firmwares use: that case is counted
-	// here, any other mode in timersAnyMode().
+	// Counts _cycles machine cycles. Both timers as 16 bit counters is what these firmwares use: that case is counted
+	// here (for all the cycles since the timers were last looked at: see timersSync), any other mode in
+	// timersAnyMode(), after every instruction.
 	inline void Cpu::timers(const int _cycles)
 	{
 		if ((sfr(TMOD) & 0x33) != 0x11) [[unlikely]]
@@ -163,14 +202,14 @@ namespace mcs51
 		if (tcon & 0x10)	// TR0
 		{
 			const int v = (sfr(TH0) << 8 | sfr(TL0)) + _cycles;
-			if (v > 0xffff) tcon |= 0x20;
+			if (v > 0xffff) { tcon |= 0x20; attend(); }
 			sfr(TL0) = static_cast<uint8_t>(v);
 			sfr(TH0) = static_cast<uint8_t>(v >> 8);
 		}
 		if (tcon & 0x40)	// TR1
 		{
 			const int v = (sfr(TH1) << 8 | sfr(TL1)) + _cycles;
-			if (v > 0xffff) tcon |= 0x80;
+			if (v > 0xffff) { tcon |= 0x80; attend(); }
 			sfr(TL1) = static_cast<uint8_t>(v);
 			sfr(TH1) = static_cast<uint8_t>(v >> 8);
 		}
@@ -191,7 +230,7 @@ namespace mcs51
 			if (mode == 1)	// 16 bit
 			{
 				const int v = (th << 8 | tl) + _cycles;
-				if (v > 0xffff) sfr(TCON) |= tf;
+				if (v > 0xffff) { sfr(TCON) |= tf; attend(); }
 				tl = static_cast<uint8_t>(v);
 				th = static_cast<uint8_t>(v >> 8);
 			}
@@ -204,19 +243,63 @@ namespace mcs51
 					left -= toWrap;
 					tl = th;
 					sfr(TCON) |= tf;
+					attend();
 				}
 			}
 			else if (mode == 0)	// 13 bit: TL counts 0..31 into TH
 			{
 				const int v = (th << 5 | (tl & 0x1f)) + _cycles;
-				if (v > 0x1fff) sfr(TCON) |= tf;
+				if (v > 0x1fff) { sfr(TCON) |= tf; attend(); }
 				tl = static_cast<uint8_t>(v & 0x1f);
 				th = static_cast<uint8_t>(v >> 5);
 			}
 		}
 	}
 
-	// Runs before every instruction: the flags are looked at here, and only when one is up does interruptEntry() work
+	// TLx or THx as the program reads it: with the cycles since m_timerAt
+	uint8_t Cpu::timerByte(const uint8_t _a) const
+	{
+		const bool t1 = ((_a - TL0) & 1) != 0;
+		unsigned v = static_cast<unsigned>(m_sfr[(t1 ? TH1 : TH0) - 0x80]) << 8 | m_sfr[(t1 ? TL1 : TL0) - 0x80];
+		if ((m_sfr[TMOD - 0x80] & 0x33) == 0x11 && (m_sfr[TCON - 0x80] & (t1 ? 0x40 : 0x10)))
+			v += static_cast<unsigned>(m_cycles - m_timerAt);
+		return static_cast<uint8_t>(_a >= TH0 ? v >> 8 : v);
+	}
+
+	// Counts the cycles since m_timerAt into the timers
+	void Cpu::timersSync()
+	{
+		const uint64_t passed = m_cycles - m_timerAt;
+		m_timerAt = m_cycles;
+		if (passed)
+			timers(static_cast<int>(passed));
+	}
+
+	// When the timers have to be counted next: at the first overflow of a running 16 bit counter, never if none runs,
+	// and after every instruction in any other mode
+	void Cpu::timersPlan()
+	{
+		if ((sfr(TMOD) & 0x33) != 0x11)
+		{
+			m_timerDue = 0;
+			return;
+		}
+		const uint8_t tcon = sfr(TCON);
+		uint64_t due = ~uint64_t(0);
+		if (tcon & 0x10)	// TR0
+			due = std::min(due, m_timerAt + 0x10000 - (sfr(TH0) << 8 | sfr(TL0)));
+		if (tcon & 0x40)	// TR1
+			due = std::min(due, m_timerAt + 0x10000 - (sfr(TH1) << 8 | sfr(TL1)));
+		m_timerDue = due;
+	}
+
+	MCS51_NOINLINE void Cpu::timersDue()
+	{
+		timersSync();
+		timersPlan();
+	}
+
+	// Runs before an instruction: the flags are looked at here, and only when one is up does interruptEntry() work
 	// out whether it is enabled and may interrupt what is being served.
 	inline bool Cpu::interrupts()
 	{
@@ -233,7 +316,10 @@ namespace mcs51
 		if (m_altSfr[0] & 0x02) extra |= irqBit(0x43);
 		m_extraIrq = extra;
 		if (!(sfr(TCON) & 0xaa) && !extra) [[likely]]
+		{
+			m_irqIdle = true;	// until something calls attend()
 			return false;	// nothing pending
+		}
 		return interruptEntry();
 	}
 
@@ -288,19 +374,51 @@ namespace mcs51
 		return false;
 	}
 
-	int Cpu::step()
+	// operand of the arithmetic/logic rows: 4 #imm, 5 direct, 6/7 @Ri, 8..f Rn
+	inline uint8_t Cpu::operand(const uint8_t _lo)
+	{
+		switch (_lo)
+		{
+		case 4: return fetch();
+		case 5: return readDirect(fetch());
+		case 6: return indirect(0);
+		case 7: return indirect(1);
+		default: return reg(_lo - 8);
+		}
+	}
+
+	// What comes before an instruction when something may need it (m_slow). True if an interrupt was entered instead
+	// of the instruction.
+	MCS51_NOINLINE bool Cpu::preStep()
 	{
 		m_alt = m_altNext;
 		m_altNext = false;
 		if (m_altTxLeft && (m_altTxLeft -= std::min<uint32_t>(m_altTxLeft, 1)) == 0)
-			m_altSfr[0] |= 0x02;
-		if (m_txLeft && --m_txLeft == 0)
-			sfr(SCON) |= 0x02;	// TI
-		if (!m_alt && interrupts())
 		{
-			m_cycles += 2;
-			timers(2);
-			return 2;
+			m_altSfr[0] |= 0x02;
+			m_irqIdle = false;
+		}
+		if (m_txLeft && --m_txLeft == 0)
+		{
+			sfr(SCON) |= 0x02;	// TI
+			m_irqIdle = false;
+		}
+		const bool entered = !m_alt && interrupts();
+		m_slow = m_alt || m_altTxLeft || m_txLeft || !m_irqIdle;
+		return entered;
+	}
+
+	int Cpu::step()
+	{
+		if (m_slow) [[unlikely]]
+		{
+			if (preStep())
+			{
+				m_cycles += 2;
+				if (m_cycles >= m_timerDue)
+					timersDue();
+				return 2;
+			}
 		}
 
 		const uint16_t pc0 = m_pc;
@@ -308,30 +426,17 @@ namespace mcs51
 		const uint8_t op = fetch();
 		const int cyc = g_cycles[op];
 
-		auto ajmpTarget = [&](uint8_t _lo) { return static_cast<uint16_t>((m_pc & 0xf800) | ((op & 0xe0) << 3) | _lo); };
-		auto indirect = [&](int _i) -> uint8_t& { return m_iram[reg(_i)]; };
-		// operand of the arithmetic/logic rows: 4 #imm, 5 direct, 6/7 @Ri, 8..f Rn
-		auto operand = [&](uint8_t _lo) -> uint8_t
-		{
-			switch (_lo)
-			{
-			case 4: return fetch();
-			case 5: return readDirect(fetch());
-			case 6: return indirect(0);
-			case 7: return indirect(1);
-			default: return reg(_lo - 8);
-			}
-		};
-
+		// AJMP and ACALL: the page of the next instruction, three bits from the opcode, the second byte
+		const auto ajmpTarget = [](uint16_t _pc, uint8_t _op, uint8_t _lo) { return static_cast<uint16_t>((_pc & 0xf800) | ((_op & 0xe0) << 3) | _lo); };
 		const uint8_t lo = op & 0x0f;
 
 		switch (op)
 		{
 		case 0x00: break;	// NOP
 		case 0x01: case 0x21: case 0x41: case 0x61: case 0x81: case 0xa1: case 0xc1: case 0xe1:
-			{ const uint8_t a = fetch(); m_pc = ajmpTarget(a); break; }
+			{ const uint8_t a = fetch(); m_pc = ajmpTarget(m_pc, op, a); break; }
 		case 0x11: case 0x31: case 0x51: case 0x71: case 0x91: case 0xb1: case 0xd1: case 0xf1:
-			{ const uint8_t a = fetch(); push(static_cast<uint8_t>(m_pc)); push(static_cast<uint8_t>(m_pc >> 8)); m_pc = ajmpTarget(a); break; }
+			{ const uint8_t a = fetch(); push(static_cast<uint8_t>(m_pc)); push(static_cast<uint8_t>(m_pc >> 8)); m_pc = ajmpTarget(m_pc, op, a); break; }
 		case 0x02: { const uint8_t h = fetch(), l = fetch(); m_pc = static_cast<uint16_t>(h << 8 | l); break; }
 		case 0x12: { const uint8_t h = fetch(), l = fetch(); push(static_cast<uint8_t>(m_pc)); push(static_cast<uint8_t>(m_pc >> 8)); m_pc = static_cast<uint16_t>(h << 8 | l); break; }
 		case 0x22: { const uint8_t h = pop(), l = pop(); m_pc = static_cast<uint16_t>(h << 8 | l); break; }
@@ -416,7 +521,7 @@ namespace mcs51
 				case 0x48: ++m_pc; acc() = uread(upr(i) + d); break;			// EMOV A,@PRi+d
 				case 0x58: ++m_pc; uwrite(upr(i) + d, acc()); break;			// EMOV @PRi+d,A
 				case 0x68: ++m_pc; setUpr(i, upr(i) + (d ? d : 4)); break;	// ADD PRi,#1..4
-				default: m_altNext = true; break;	// other forms: the next instruction's direct SFR operands are in the second bank
+				default: m_altNext = true; m_slow = true; break;	// other forms: the next instruction's direct SFR operands are in the second bank
 				}
 				break;
 			}
@@ -501,7 +606,8 @@ namespace mcs51
 
 		(void)pc0;
 		m_cycles += cyc;
-		timers(cyc);
+		if (m_cycles >= m_timerDue) [[unlikely]]
+			timersDue();
 		return cyc;
 	}
 }
