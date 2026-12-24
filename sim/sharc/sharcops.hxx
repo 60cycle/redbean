@@ -746,7 +746,7 @@ void adsp21062_device::SHIFT_OPERATION_IMM(int shiftop, int data, int rn, int rx
 //   01yxf00r Rn = Rx*Ry      01yxf10r MRF = Rx*Ry      01yxf11r MRB = Rx*Ry
 //   10yxfdbr (Rn|MR) = MR + Rx*Ry       11yxfdbr (Rn|MR) = MR - Rx*Ry       (d: dest MR, b: MRB)
 //   0000f d b 0 SAT, 00011 d b 0 RND, 0x14/0x16 clear, 0x30 float
-void adsp21062_device::compute_mul_generic(int op, int rn, int rx, int ry)
+ATTR_FORCE_INLINE void adsp21062_device::compute_mul_generic(int op, int rn, int rx, int ry)
 {
 	const int hi = op >> 6;
 	const bool toMR = (op >> 2) & 1, useB = (op >> 1) & 1;
@@ -910,6 +910,13 @@ ATTR_FORCE_INLINE void adsp21062_device::compute_fast(uint32_t opcode)
 }
 
 void adsp21062_device::COMPUTE(uint32_t opcode)
+{
+	compute_any(opcode);
+}
+
+// podxt: COMPUTE's body, inline so that a caller that knows the operation gets only that operation's code (see
+// compute_op in sharcfast.hxx)
+ATTR_FORCE_INLINE void adsp21062_device::compute_any(uint32_t opcode)
 {
 	int const op = (opcode >> 12) & 0xff;
 	int const cu = (opcode >> 20) & 0x3;

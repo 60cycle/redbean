@@ -225,3 +225,48 @@ Oracle: quick and full identical.
 
 Cost: 131 072 bytes more per machine (`sizeof(PodMachine)` 245 840 -> 376 912; peak RSS of the benchmark 11 228 ->
 11 468 KB). Boot of 3.2 s: 551 ms at best, 563 ms median (baseline 672 and 764 ms, measured in another session).
+
+### 4. Compute operations resolved when the instruction is decoded (kept: -4.2 % instructions, -3.3 % cycles)
+
+Profile after experiment 3 (preset 5): `run_simple` 21 % of the cycles, the 8051 10 %, `lop_dm_pm<FMUL_FADD>` 8 %,
+`COMPUTE` 7.7 %, then nothing above 4.5 %. Exact counts per handler (an instrumented copy; preset 5 with its boot):
+1164 DSP instructions per frame, 832 through leaf handlers, 208 through the generic ones (`fop_*`), 123 through
+MAME's own. 165 a frame reach `COMPUTE`, which costs 59 host operations a call, about 40 of them to find the
+operation again (two switches, three registers saved and restored). Over all presets (`oracle full tour`): 95 calls
+a frame, 68 different operations, none above 11 % of the calls.
+
+Hypothesis: the operation is known when the instruction is decoded, so the decoder can note a function that does
+only that operation. Expected: 35 operations less per call, 4 to 5 % fewer instructions on preset 5.
+
+Change: `COMPUTE`'s body became an inline function (`compute_any`); `compute_op<Sel, Mask>` calls it with the
+operation's bits as constants, which leaves the compiler one case of the switches; the decoder puts the function
+for the instruction's operation next to its cell and the generic handlers call it. The operations are a list in
+`sharcfast.hxx` (what the tour uses); one that is not listed goes through `COMPUTE` as before. No operation's code
+was written again, so the results cannot differ. 69 functions, 21 KB of code.
+
+Against experiment 3. Instructions are exact; the machine was busy during these runs (load average 20 to 30), so
+the cycles are from three runs (`bench_ab.py`, 3, 3 and 5 rounds):
+
+| preset | instructions/frame | cycles/frame, three runs |
+|---|---|---|
+| p06 | 78 426 -> 75 384 (-3.9 %) | -2.5 %, -4.4 %, -3.3 % |
+| p00 | 93 764 -> 90 945 (-3.0 %) | -1.1 %, -3.6 %, -2.8 % |
+| p17 | 103 521 -> 99 253 (-4.1 %) | -2.4 %, -4.6 %, -3.4 % |
+| p43 | 109 719 -> 103 847 (-5.4 %) | -3.4 %, -5.4 %, -3.7 % |
+| p05 | 125 338 -> 120 061 (-4.2 %) | -2.8 %, -4.4 %, -3.3 % |
+| switch | 109 207 -> 105 071 (-3.8 %) | -1.9 %, -3.0 %, -2.7 % |
+| **all** | **102 154 -> 97 898 (-4.2 %)** | **-2.3 %, -4.4 %, -3.3 %** (24 416 -> 23 607 in the last) |
+
+Dearest 64 frames (last run): -3.9 % to -4.9 % cycles. The first run was of a build that had the 16 forms of
+`Fa = Fx + Fy, Fs = Fx - Fy` as one entry: the compiler did not fold that one (8.6 KB, the whole switch still in
+it), so each form is listed on its own now.
+
+Oracle: quick and full identical.
+
+Seen on the way, not done yet:
+- 20 to 24 reads a frame of block 1 as 16-bit words (0x18000 to 0x1BFFF) and 26 to 39 reads and writes a frame of
+  the external RAM (0x02000000, the delay memory) leave the leaf handlers for MAME's handler, the slow read or write
+  and a `std::function`: about 100 host operations each, 5 % of all of them on preset 5.
+- The 8051 executes 106 instructions a frame at 4732 different addresses (preset 5), no loop above 5 %: there is
+  nothing to skip, only the cost of a step to cut (about 90 of its 113 host operations are the same for every
+  instruction: interrupt check, timers, serial countdowns, entry and exit).

@@ -24,8 +24,89 @@ static constexpr int compute_kind(uint32_t compute)
 	}
 }
 
+// The compute operations without an inline form that the firmware uses, each with the bits of the compute field that
+// select it (the others are its registers). An instruction with one of them gets, when it is decoded, a function that
+// does only that operation: COMPUTE with its switches already decided. Anything not listed still goes through
+// COMPUTE, so the list only decides what is fast.
+#define COMPUTE_OPS(X) \
+	X(0x001000, 0x7ff000) /* Rn = Rx + Ry */ \
+	X(0x002000, 0x7ff000) /* Rn = Rx - Ry */ \
+	X(0x00a000, 0x7ff000) /* COMP(Rx, Ry) */ \
+	X(0x021000, 0x7ff000) /* Rn = PASS Rx */ \
+	X(0x022000, 0x7ff000) /* Rn = -Rx */ \
+	X(0x029000, 0x7ff000) /* Rn = Rx + 1 */ \
+	X(0x02a000, 0x7ff000) /* Rn = Rx - 1 */ \
+	X(0x030000, 0x7ff000) /* Rn = ABS Rx */ \
+	X(0x040000, 0x7ff000) /* Rn = Rx AND Ry */ \
+	X(0x041000, 0x7ff000) /* Rn = Rx OR Ry */ \
+	X(0x042000, 0x7ff000) /* Rn = Rx XOR Ry */ \
+	X(0x043000, 0x7ff000) /* Rn = NOT Rx */ \
+	X(0x061000, 0x7ff000) /* Rn = MIN(Rx, Ry) */ \
+	X(0x062000, 0x7ff000) /* Rn = MAX(Rx, Ry) */ \
+	X(0x089000, 0x7ff000) /* Fn = (Fx + Fy) / 2 */ \
+	X(0x08a000, 0x7ff000) /* COMP(Fx, Fy) */ \
+	X(0x0a1000, 0x7ff000) /* Fn = PASS Fx */ \
+	X(0x0a2000, 0x7ff000) /* Fn = -Fx */ \
+	X(0x0b0000, 0x7ff000) /* Fn = ABS Fx */ \
+	X(0x0c4000, 0x7ff000) /* Fn = RECIPS Fx */ \
+	X(0x0c5000, 0x7ff000) /* Fn = RSQRTS Fx */ \
+	X(0x0c9000, 0x7ff000) /* Rn = FIX Fx */ \
+	X(0x0ca000, 0x7ff000) /* Fn = FLOAT Rx */ \
+	X(0x0d9000, 0x7ff000) /* Rn = FIX Fx BY Ry */ \
+	X(0x0da000, 0x7ff000) /* Fn = FLOAT Rx BY Ry */ \
+	X(0x0e0000, 0x7ff000) /* Fn = Fx COPYSIGN Fy */ \
+	X(0x0e1000, 0x7ff000) /* Fn = MIN(Fx, Fy) */ \
+	X(0x0e2000, 0x7ff000) /* Fn = MAX(Fx, Fy) */ \
+	X(0x0e3000, 0x7ff000) /* Fn = CLIP Fx BY Fy */ \
+	X(0x0f0000, 0x7ff000) /* Fa = Fx + Fy, Fs = Fx - Fy: one for each Fs, which is in the operation's bits */ \
+	X(0x0f1000, 0x7ff000) X(0x0f2000, 0x7ff000) X(0x0f3000, 0x7ff000) X(0x0f4000, 0x7ff000) X(0x0f5000, 0x7ff000) \
+	X(0x0f6000, 0x7ff000) X(0x0f7000, 0x7ff000) X(0x0f8000, 0x7ff000) X(0x0f9000, 0x7ff000) X(0x0fa000, 0x7ff000) \
+	X(0x0fb000, 0x7ff000) X(0x0fc000, 0x7ff000) X(0x0fd000, 0x7ff000) X(0x0fe000, 0x7ff000) X(0x0ff000, 0x7ff000) \
+	X(0x144000, 0x7ff000) /* the multiplier's forms: MRF = Rx * Ry and the like, see compute_mul_generic */ \
+	X(0x14c000, 0x7ff000) \
+	X(0x170000, 0x7ff000) \
+	X(0x178000, 0x7ff000) \
+	X(0x179000, 0x7ff000) \
+	X(0x17c000, 0x7ff000) \
+	X(0x17e000, 0x7ff000) \
+	X(0x19a000, 0x7ff000) \
+	X(0x1b8000, 0x7ff000) \
+	X(0x1ba000, 0x7ff000) \
+	X(0x1bc000, 0x7ff000) \
+	X(0x1f8000, 0x7ff000) \
+	X(0x200000, 0x7fc000) /* Rn = LSHIFT Rx BY Ry */ \
+	X(0x220000, 0x7fc000) /* Rn = Rn OR LSHIFT Rx BY Ry */ \
+	X(0x2cc000, 0x7fc000) /* BTST Rx BY Ry */ \
+	X(0x400000, 0x7f0000) /* Rn = MRxF and the like */ \
+	X(0x410000, 0x7f0000) /* MRxF = Rn and the like */ \
+	X(0x440000, 0x7f0000) /* Rm = Rxm * Rym (SSFR), Ra = Rxa + Rya */ \
+	X(0x450000, 0x7f0000) /* Rm = Rxm * Rym (SSFR), Ra = Rxa - Rya */ \
+	X(0x5c0000, 0x7f0000) /* Fm = Fxm * Fym, Fa = (Fxa + Fya) / 2 */ \
+	X(0x5d0000, 0x7f0000) /* Fm = Fxm * Fym, Fa = ABS Fxa */ \
+	X(0x5f0000, 0x7f0000) /* Fm = Fxm * Fym, Fa = MIN(Fxa, Fya) */
+
+// compute is Sel in the bits of Mask: with those known here, the compiler keeps the one case of COMPUTE's switches
+template <uint32_t Sel, uint32_t Mask>
+void adsp21062_device::compute_op(adsp21062_device *d, uint32_t compute)
+{
+	d->compute_any(Sel | (compute & ~Mask));
+}
+
+void adsp21062_device::compute_op_any(adsp21062_device *d, uint32_t compute)
+{
+	d->COMPUTE(compute);
+}
+
+adsp21062_device::compute_fn adsp21062_device::compute_fn_of(uint32_t compute)
+{
+#define X(sel, mask) if ((compute & mask) == sel) return &adsp21062_device::compute_op<sel, mask>;
+	COMPUTE_OPS(X)
+#undef X
+	return &adsp21062_device::compute_op_any;
+}
+
 template <int K>
-ATTR_FORCE_INLINE void adsp21062_device::compute_k(uint32_t opcode)
+ATTR_FORCE_INLINE void adsp21062_device::compute_k(uint32_t opcode, const pm_args &args)
 {
 	if (K == CK_FMUL_FADD || K == CK_FMUL_FSUB)
 	{
@@ -47,13 +128,13 @@ ATTR_FORCE_INLINE void adsp21062_device::compute_k(uint32_t opcode)
 	else if (K == CK_FMUL)
 		compute_fmul((opcode >> 8) & 0xf, (opcode >> 4) & 0xf, opcode & 0xf);
 	else if (K == CK_OTHER)
-		COMPUTE(opcode);
+		args.compute(this, opcode);
 }
 
 template <auto F>
 void adsp21062_device::fop_call(adsp21062_device *d, pm_cell *cell)
 {
-	(d->*F)(cell->word);
+	(d->*F)(cell->word, d->pm_arg[cell - d->pmem]);
 }
 
 // What every program memory word starts as, and goes back to when it is written. (The cell comes as an argument
@@ -69,15 +150,15 @@ void adsp21062_device::fop_decode(adsp21062_device *d, pm_cell *cell)
 
 /* compute (sharcop_compute) */
 template <int K, bool T>
-ATTR_FORCE_INLINE void adsp21062_device::fop_compute(uint64_t op)
+ATTR_FORCE_INLINE void adsp21062_device::fop_compute(uint64_t op, const pm_args &args)
 {
 	if (T || IF_CONDITION_CODE_slow(op_get_cond(op)))
-		compute_k<K>(op_get_compute(op));
+		compute_k<K>(op_get_compute(op), args);
 }
 
 /* compute / dreg <-> DM / dreg <-> PM (sharcop_compute_dreg_dm_dreg_pm) */
 template <int K, bool DMD, bool PMD>
-ATTR_FORCE_INLINE void adsp21062_device::fop_dm_pm(uint64_t op)
+ATTR_FORCE_INLINE void adsp21062_device::fop_dm_pm(uint64_t op, const pm_args &args)
 {
 	int const pm_dreg = (op >> 23) & 0xf;
 	int const pmm = op_get_pmm(op);
@@ -89,7 +170,7 @@ ATTR_FORCE_INLINE void adsp21062_device::fop_dm_pm(uint64_t op)
 	uint32_t const parallel_pm_dreg = REG(pm_dreg);
 	uint32_t const parallel_dm_dreg = REG(dm_dreg);
 
-	compute_k<K>(op_get_compute(op));
+	compute_k<K>(op_get_compute(op), args);
 
 	if (PMD)        // dreg -> PM
 		pm_write32(PM_REG_I(pmi), parallel_pm_dreg);
@@ -108,7 +189,7 @@ ATTR_FORCE_INLINE void adsp21062_device::fop_dm_pm(uint64_t op)
 
 /* compute / ureg <-> DM|PM, pre- or post-modify, always executed (sharcop_compute_ureg_dmpm_premod / _postmod) */
 template <int K, bool POST, bool G, bool D, bool DREG>
-ATTR_FORCE_INLINE void adsp21062_device::fop_ureg_dmpm(uint64_t op)
+ATTR_FORCE_INLINE void adsp21062_device::fop_ureg_dmpm(uint64_t op, const pm_args &args)
 {
 	int const i = (op >> 41) & 0x7;
 	int const m = (op >> 38) & 0x7;
@@ -116,7 +197,7 @@ ATTR_FORCE_INLINE void adsp21062_device::fop_ureg_dmpm(uint64_t op)
 
 	uint32_t const parallel_ureg = DREG ? uint32_t(REG(ureg)) : GET_UREG(ureg);
 
-	compute_k<K>(op_get_compute(op));
+	compute_k<K>(op_get_compute(op), args);
 
 	if (G)      /* PM */
 	{
@@ -162,7 +243,7 @@ ATTR_FORCE_INLINE void adsp21062_device::fop_ureg_dmpm(uint64_t op)
 
 /* compute / dreg <-> DM|PM, immediate modify, always executed (sharcop_compute_*_immmod) */
 template <int K, bool PM, bool WR, bool U>
-ATTR_FORCE_INLINE void adsp21062_device::fop_immmod(uint64_t op)
+ATTR_FORCE_INLINE void adsp21062_device::fop_immmod(uint64_t op, const pm_args &args)
 {
 	int const dreg = (op >> 23) & 0xf;
 	int const i = (op >> 41) & 0x7;
@@ -170,7 +251,7 @@ ATTR_FORCE_INLINE void adsp21062_device::fop_immmod(uint64_t op)
 
 	uint32_t const parallel_dreg = REG(dreg);
 
-	compute_k<K>(op_get_compute(op));
+	compute_k<K>(op_get_compute(op), args);
 
 	uint32_t &index = PM ? PM_REG_I(i) : DM_REG_I(i);
 	uint32_t const a = U ? index : index + mod;
@@ -195,14 +276,14 @@ ATTR_FORCE_INLINE void adsp21062_device::fop_immmod(uint64_t op)
 
 /* compute / ureg <-> ureg, always executed (sharcop_compute_ureg_to_ureg) */
 template <int K, bool SD, bool DD>
-ATTR_FORCE_INLINE void adsp21062_device::fop_ureg2ureg(uint64_t op)
+ATTR_FORCE_INLINE void adsp21062_device::fop_ureg2ureg(uint64_t op, const pm_args &args)
 {
 	int const src_ureg = op_get_ureg_src(op);
 	int const dst_ureg = op_get_ureg_dst(op);
 
 	uint32_t const parallel_ureg = SD ? uint32_t(REG(src_ureg)) : GET_UREG(src_ureg);
 
-	compute_k<K>(op_get_compute(op));
+	compute_k<K>(op_get_compute(op), args);
 
 	if (DD)
 		REG(dst_ureg) = int32_t(parallel_ureg);
@@ -493,6 +574,8 @@ adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simp
 	const int k = compute_kind(op_get_compute(op));
 	const bool always = op_get_cond(op) == 0x1f;
 	const fast_op old = m_sharc_fast[(op >> 39) & 0x1ff];
+	if (k == CK_OTHER)
+		_args.compute = compute_fn_of(op_get_compute(op));	// for the fop_* handlers; the leaf handlers have none of this kind
 
 	if ((top & 0xe000) == 0x2000)	// compute, dreg <-> DM, dreg <-> PM
 	{

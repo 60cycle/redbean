@@ -205,10 +205,13 @@ private:
 	// modifier it would otherwise take out of the word at every execution, one a byte (see LA_X in sharcfast.hxx).
 	// They are valid while the cell holds the leaf handler: every write to the word puts fop_decode back.
 	// (A type of its own, not a character type: the compiler then knows that writing a register does not change them.)
+	// For a compute operation without an inline form (CK_OTHER) the note is the function that does just that operation.
 	enum class leaf_arg : uint8_t {};
-	struct pm_args
+	using compute_fn = void (*)(adsp21062_device *, uint32_t);
+	union pm_args
 	{
 		leaf_arg a[16];
+		compute_fn compute;
 	};
 	pm_args pm_arg[0x2000] = {};
 	const leaf_arg *args_of(const pm_cell *cell) const { return pm_arg[cell - pmem].a; }
@@ -343,6 +346,7 @@ private:
 	ATTR_NOINLINE void SET_UREG_slow(int ureg, uint32_t data);
 	void SHIFT_OPERATION_IMM(int shiftop, int data, int rn, int rx);
 	ATTR_NOINLINE void COMPUTE(uint32_t opcode);
+	ATTR_FORCE_INLINE void compute_any(uint32_t opcode);
 	ATTR_FORCE_INLINE void compute_fast(uint32_t opcode);	// the float multiply/add forms inline, the rest in COMPUTE
 	void check_interrupts();
 	void irq_changed() { m_run_end = RUN_IRQ; }	// for everything that changes irq_pending while instructions execute
@@ -408,12 +412,15 @@ private:
 	static void fop_unimplemented(adsp21062_device *d, pm_cell *cell);
 	fast_op decode_fast(uint64_t op, bool &_simple, pm_args &_args) const;
 	static void leaf_compute_args(pm_args &args, int k, uint32_t compute);
-	template <int K> ATTR_FORCE_INLINE void compute_k(uint32_t opcode);
-	template <int K, bool T> ATTR_FORCE_INLINE void fop_compute(uint64_t op);
-	template <int K, bool DMD, bool PMD> ATTR_FORCE_INLINE void fop_dm_pm(uint64_t op);
-	template <int K, bool POST, bool G, bool D, bool DREG> ATTR_FORCE_INLINE void fop_ureg_dmpm(uint64_t op);
-	template <int K, bool PM, bool WR, bool U> ATTR_FORCE_INLINE void fop_immmod(uint64_t op);
-	template <int K, bool SD, bool DD> ATTR_FORCE_INLINE void fop_ureg2ureg(uint64_t op);
+	template <uint32_t Sel, uint32_t Mask> static void compute_op(adsp21062_device *d, uint32_t compute);
+	static void compute_op_any(adsp21062_device *d, uint32_t compute);
+	static compute_fn compute_fn_of(uint32_t compute);
+	template <int K> ATTR_FORCE_INLINE void compute_k(uint32_t opcode, const pm_args &args);
+	template <int K, bool T> ATTR_FORCE_INLINE void fop_compute(uint64_t op, const pm_args &args);
+	template <int K, bool DMD, bool PMD> ATTR_FORCE_INLINE void fop_dm_pm(uint64_t op, const pm_args &args);
+	template <int K, bool POST, bool G, bool D, bool DREG> ATTR_FORCE_INLINE void fop_ureg_dmpm(uint64_t op, const pm_args &args);
+	template <int K, bool PM, bool WR, bool U> ATTR_FORCE_INLINE void fop_immmod(uint64_t op, const pm_args &args);
+	template <int K, bool SD, bool DD> ATTR_FORCE_INLINE void fop_ureg2ureg(uint64_t op, const pm_args &args);
 	// ... and their leaf forms: data registers, internal RAM and the inline compute operations only
 	ATTR_FORCE_INLINE uint32_t ram_read(uint32_t a) const;
 	ATTR_FORCE_INLINE void ram_write(uint32_t a, uint32_t v);
@@ -497,7 +504,7 @@ private:
 	inline uint32_t compute_mrf_plus_mul_ssin(int rx, int ry);
 	inline uint32_t compute_mrb_plus_mul_ssin(int rx, int ry);
 	ATTR_FORCE_INLINE void compute_fmul(int fn, int fx, int fy);
-	void compute_mul_generic(int op, int rn, int rx, int ry);
+	ATTR_FORCE_INLINE void compute_mul_generic(int op, int rn, int rx, int ry);
 	void compute_multi_fixed(int multiop, int rm, int rxm, int rym, int ra, int rxa, int rya);
 	void compute_avg_fixed(int rn, int rx, int ry);
 	void compute_trunc(int rn, uint32_t fbits, bool);
