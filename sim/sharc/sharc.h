@@ -6,6 +6,8 @@
 #pragma once
 
 #include "emu.h"
+#include <bit>
+#include <cstring>
 #include <functional>
 #include <memory>
 
@@ -308,10 +310,32 @@ private:
 	void pm_write32(uint32_t address, uint32_t data) { dm_write32(address, data); }
 	ATTR_NOINLINE uint64_t pm_read48(uint32_t address);
 	ATTR_NOINLINE void pm_write48(uint32_t address, uint64_t data);
+	// A normal word of block 1 is two short words, the low half first: one access where the host keeps that order.
+	static uint32_t halves_read(const uint16_t *p)
+	{
+		if constexpr (std::endian::native == std::endian::little)
+		{
+			uint32_t v;
+			std::memcpy(&v, p, sizeof v);
+			return v;
+		}
+		else
+			return p[0] | (uint32_t(p[1]) << 16);
+	}
+	static void halves_write(uint16_t *p, uint32_t v)
+	{
+		if constexpr (std::endian::native == std::endian::little)
+			std::memcpy(p, &v, sizeof v);
+		else
+		{
+			p[0] = uint16_t(v);
+			p[1] = uint16_t(v >> 16);
+		}
+	}
 	uint32_t dm_read32(uint32_t a)
 	{
 		if (const uint32_t o = a - 0xC000; o < 0x2000)
-			return blk[1][o * 2] | (uint32_t(blk[1][o * 2 + 1]) << 16);
+			return halves_read(&blk[1][size_t(o) * 2]);
 		if (const uint32_t o = a - 0x8000; o < 0x2000)
 			return uint32_t(pmem[o].word >> 16);
 		return dm_read32_slow(a);
@@ -322,8 +346,7 @@ private:
 		{
 			if (const uint32_t o = a - 0xC000; o < 0x2000)
 			{
-				blk[1][o * 2] = uint16_t(d);
-				blk[1][o * 2 + 1] = uint16_t(d >> 16);
+				halves_write(&blk[1][size_t(o) * 2], d);
 				return;
 			}
 			if (const uint32_t o = a - 0x8000; o < 0x2000)
@@ -431,8 +454,10 @@ private:
 	ATTR_FORCE_INLINE void ram_write(uint32_t a, uint32_t v);
 	static ATTR_FORCE_INLINE bool fmul_plain(uint32_t x, uint32_t y, uint32_t &r, uint32_t &a);
 	template <bool Sub> static ATTR_FORCE_INLINE bool faddsub_plain(uint32_t x, uint32_t y, uint32_t &r, uint32_t &a);
+	template <int K> static ATTR_FORCE_INLINE bool compute_check(const sharc_internal_state &c, const leaf_arg *a, uint32_t &f, uint32_t &r, uint32_t &r2);
+	template <int K> static ATTR_FORCE_INLINE void compute_commit(sharc_internal_state &c, const leaf_arg *a, uint32_t f, uint32_t r, uint32_t r2);
 	template <int K> static ATTR_FORCE_INLINE bool compute_plain(sharc_internal_state &c, const leaf_arg *a);
-	template <class DAG> static ATTR_FORCE_INLINE void post_modify(DAG &dag, int i, uint32_t at, uint32_t mod);
+	template <class DAG> static ATTR_FORCE_INLINE void post_modify(DAG &dag, unsigned i, uint32_t at, uint32_t mod);
 	template <int K> static void lop_compute(adsp21062_device *d, pm_cell *cell);
 	template <int K, bool DMD, bool PMD> static void lop_dm_pm(adsp21062_device *d, pm_cell *cell);
 	ATTR_FORCE_INLINE bool outer_addr(uint32_t a, bool write) const;

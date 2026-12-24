@@ -343,3 +343,45 @@ Learned: how much time an instruction cut gives depends on what is cut. So far: 
 0.5 % of cycles per 1 % of instructions (experiment 2), operand extraction 0.6 (3), a switch with an indirect jump
 and register saves 0.8 (4), a path with a `std::function` call and range checks 0.8 (5), straight-line entry and
 exit code 0.1 (6).
+
+### 7. Leaner leaf handlers (kept: -3.8 % instructions, -2.4 to -3.0 % cycles)
+
+Profile after experiment 5 (preset 5): the leaf handlers 41.5 % of the cycles (46.6 % of the micro-operations), the
+dispatch loop 22.8 %, the 8051 12.2 %. The dearest handler, the multiply-accumulate with two memory reads (107 calls
+a frame), ran 115 host instructions a call. By instruction (`annot.py` on `ibs_op` samples): 12 are six registers
+saved and restored, 9 read a word of block 1 as two halves that are shifted together, 2 widen an index a second
+time, 1 loads the instruction word that only a bail-out needs; the arithmetic itself, its four checks and the flags
+are about 35.
+
+Hypothesis: these are artefacts of how the handlers are written, not work that has to be done. Expected: 4 % fewer
+instructions, 2 % fewer cycles.
+
+Change, in two steps:
+- A word of block 1 (kept as two 16-bit halves, low half first) is read and written in one access where the host has
+  that byte order, by `memcpy`; the two-halves code stays for any other host. The bail-out reads the instruction
+  word when it happens. The index of a post-modify is unsigned. Preset 5: 115 797 -> 111 348 instructions per frame.
+- The compute operation is worked out and checked before the addresses are looked at, and put into the core after
+  the address check (`compute_check`, `compute_commit`), so that addresses and results are not all at hand at once:
+  111 348 -> 111 234, and 61 instructions less code in each of the two handlers with one memory access.
+
+Against experiment 5 (`bench_ab.py`, 4 and 5 rounds, `--reps 3 --seconds 3`; load average 9 to 15):
+
+| preset | instructions/frame | cycles/frame, two runs |
+|---|---|---|
+| p06 | 71 140 -> 68 892 (-3.2 %) | -3.0 % |
+| p00 | 86 692 -> 83 290 (-3.9 %) | -3.2 % |
+| p17 | 94 780 -> 91 137 (-3.8 %) | -3.2 % |
+| p43 | 99 165 -> 95 377 (-3.8 %) | -2.5 %, -2.1 % |
+| p05 | 115 798 -> 111 235 (-3.9 %) | -3.1 %, -2.5 % |
+| switch | 97 679 -> 94 194 (-3.6 %) | -3.1 %, -2.4 % |
+| **all** | **93 515 -> 89 986 (-3.8 %)** | **-3.0 %** (22 494 -> 21 816), **-2.4 %** (22 602 -> 22 054) |
+
+Dearest 64 frames (second run): -1.0 % to -2.4 % cycles.
+
+Oracle: quick and full identical.
+
+Not got: the multiply-accumulate handler still saves five registers (the others three or none). It holds four
+pointers (the device, the core, the cell, the cell's notes) and, across the compute operation, both addresses in
+two forms each. Doing the memory accesses only after the compute operation is in the core would free them, but
+then an address outside internal RAM can no longer be handed to MAME's handler untouched: it needs a second
+function for the rest of the instruction. About 2 % of the instructions; not done here.

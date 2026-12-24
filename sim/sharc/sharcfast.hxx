@@ -299,7 +299,7 @@ ATTR_FORCE_INLINE void adsp21062_device::fop_ureg2ureg(uint64_t op, const pm_arg
 // one hands the untouched instruction to its sharcop_* handler, which is what defines the result.
 
 // the instruction's sharcop_* handler, as a tail call
-#define LOP_BAIL() return d->m_sharc_fast[(op >> 39) & 0x1ff](d, cell)
+#define LOP_BAIL() return d->m_sharc_fast[(cell->word >> 39) & 0x1ff](d, cell)
 
 // Normal words of internal RAM: block 0 (0x8000-0x9FFF) or block 1 (0xC000-0xDFFF)
 static constexpr bool ram_addr(uint32_t a) { return ((a - 0x8000) & ~0x4000u) < 0x2000; }
@@ -308,10 +308,7 @@ ATTR_FORCE_INLINE uint32_t adsp21062_device::ram_read(uint32_t a) const
 {
 	const uint32_t o = a - 0x8000;
 	if (o & 0x4000)
-	{
-		const uint16_t *const p = &blk[1][(o & 0x1fff) * 2];
-		return p[0] | (uint32_t(p[1]) << 16);
-	}
+		return halves_read(&blk[1][size_t(o & 0x1fff) * 2]);
 	return uint32_t(pmem[o].word >> 16);
 }
 
@@ -319,11 +316,7 @@ ATTR_FORCE_INLINE void adsp21062_device::ram_write(uint32_t a, uint32_t v)
 {
 	const uint32_t o = a - 0x8000;
 	if (o & 0x4000)
-	{
-		uint16_t *const p = &blk[1][(o & 0x1fff) * 2];
-		p[0] = uint16_t(v);
-		p[1] = uint16_t(v >> 16);
-	}
+		halves_write(&blk[1][size_t(o & 0x1fff) * 2], v);
 	else
 	{
 		pmem[o].word = (pmem[o].word & 0xffff) | (uint64_t(v) << 16);
@@ -354,7 +347,7 @@ ATTR_FORCE_INLINE void adsp21062_device::outer_write(uint32_t a, uint32_t v)
 
 // I += modifier, wrapped into the circular buffer [B, B+L) when L is set (UPDATE_CIRCULAR_BUFFER_*). at: what I holds.
 template <class DAG>
-ATTR_FORCE_INLINE void adsp21062_device::post_modify(DAG &dag, int i, uint32_t at, uint32_t mod)
+ATTR_FORCE_INLINE void adsp21062_device::post_modify(DAG &dag, unsigned i, uint32_t at, uint32_t mod)
 {
 	uint32_t v = at + mod;
 	if (const uint32_t l = dag.l[i]; l != 0)
@@ -431,37 +424,52 @@ void adsp21062_device::leaf_compute_args(pm_args &args, int k, uint32_t compute)
 	}
 }
 
-// The compute operation of kind K (not CK_OTHER), done only if it is plain: false means the core is untouched
+// The compute operation of kind K (not CK_OTHER) in two steps, so that a handler can make its other checks in between
+// and keep few values at hand meanwhile. compute_check works the results out (r, and r2 for the sum or difference of
+// the forms with two results) with the flags they set (f), and is false if the operation is not plain: nothing in the
+// core has changed then. compute_commit puts them into the core.
 template <int K>
-ATTR_FORCE_INLINE bool adsp21062_device::compute_plain(sharc_internal_state &c, const leaf_arg *a)
+ATTR_FORCE_INLINE bool adsp21062_device::compute_check(const sharc_internal_state &c, const leaf_arg *a, uint32_t &f, uint32_t &r, uint32_t &r2)
+{
+	if (K == CK_FMUL_FADD || K == CK_FMUL_FSUB)
+		return fmul_plain(uint32_t(c.r[LA(a, LA_X)].r), uint32_t(c.r[LA(a, LA_Y)].r), r, f) &&
+			faddsub_plain<K == CK_FMUL_FSUB>(uint32_t(c.r[LA(a, LA_XA)].r), uint32_t(c.r[LA(a, LA_YA)].r), r2, f);
+	if (K == CK_FADD || K == CK_FSUB)
+		return faddsub_plain<K == CK_FSUB>(uint32_t(c.r[LA(a, LA_X)].r), uint32_t(c.r[LA(a, LA_Y)].r), r, f);
+	if (K == CK_FMUL)
+		return fmul_plain(uint32_t(c.r[LA(a, LA_X)].r), uint32_t(c.r[LA(a, LA_Y)].r), r, f);
+	return true;
+}
+
+template <int K>
+ATTR_FORCE_INLINE void adsp21062_device::compute_commit(sharc_internal_state &c, const leaf_arg *a, uint32_t f, uint32_t r, uint32_t r2)
 {
 	if (K == CK_FMUL_FADD || K == CK_FMUL_FSUB)
 	{
-		uint32_t f = 0, r_mul, r_alu;
-		if (!fmul_plain(uint32_t(c.r[LA(a, LA_X)].r), uint32_t(c.r[LA(a, LA_Y)].r), r_mul, f))
-			return false;
-		if (!faddsub_plain<K == CK_FMUL_FSUB>(uint32_t(c.r[LA(a, LA_XA)].r), uint32_t(c.r[LA(a, LA_YA)].r), r_alu, f))
-			return false;
 		c.astat = (c.astat & ~(MN | MV | MU | MI | AZ | AN | AV | AC | AS | AI)) | f;
-		c.r[LA(a, LA_N)].r = int32_t(r_mul);
-		c.r[LA(a, LA_NA)].r = int32_t(r_alu);
+		c.r[LA(a, LA_N)].r = int32_t(r);
+		c.r[LA(a, LA_NA)].r = int32_t(r2);
 	}
 	else if (K == CK_FADD || K == CK_FSUB)
 	{
-		uint32_t f = 0, r;
-		if (!faddsub_plain<K == CK_FSUB>(uint32_t(c.r[LA(a, LA_X)].r), uint32_t(c.r[LA(a, LA_Y)].r), r, f))
-			return false;
 		c.astat = (c.astat & ~(AZ | AN | AV | AC | AS | AI)) | f;
 		c.r[LA(a, LA_N)].r = int32_t(r);
 	}
 	else if (K == CK_FMUL)
 	{
-		uint32_t f = 0, r;
-		if (!fmul_plain(uint32_t(c.r[LA(a, LA_X)].r), uint32_t(c.r[LA(a, LA_Y)].r), r, f))
-			return false;
 		c.astat = (c.astat & ~(MN | MV | MU | MI)) | f;
 		c.r[LA(a, LA_N)].r = int32_t(r);
 	}
+}
+
+// Both at once: false means the core is untouched
+template <int K>
+ATTR_FORCE_INLINE bool adsp21062_device::compute_plain(sharc_internal_state &c, const leaf_arg *a)
+{
+	uint32_t f = 0, r = 0, r2 = 0;
+	if (!compute_check<K>(c, a, f, r, r2))
+		return false;
+	compute_commit<K>(c, a, f, r, r2);
 	return true;
 }
 
@@ -469,7 +477,6 @@ ATTR_FORCE_INLINE bool adsp21062_device::compute_plain(sharc_internal_state &c, 
 template <int K>
 void adsp21062_device::lop_compute(adsp21062_device *d, pm_cell *cell)
 {
-	const uint64_t op = cell->word;
 	if (!compute_plain<K>(*d->m_core, d->args_of(cell)))
 		LOP_BAIL();
 }
@@ -479,17 +486,17 @@ template <int K, bool DMD, bool PMD>
 void adsp21062_device::lop_dm_pm(adsp21062_device *d, pm_cell *cell)
 {
 	sharc_internal_state &c = *d->m_core;
-	const uint64_t op = cell->word;
 	const leaf_arg *const la = d->args_of(cell);
+	uint32_t f = 0, r = 0, r2 = 0;
+	if (!compute_check<K>(c, la, f, r, r2)) [[unlikely]]
+		LOP_BAIL();
 	const unsigned pmi = LA(la, LA_I), dmi = LA(la, LA_I2);
-
 	const uint32_t pa = c.dag2.i[pmi], da = c.dag1.i[dmi];
 	if (!ram_addr(pa) || !ram_addr(da) || (PMD && pa < d->watch_hi && pa >= d->watch_lo) || (DMD && da < d->watch_hi && da >= d->watch_lo)) [[unlikely]]
 		LOP_BAIL();
 	uint32_t const parallel_pm_dreg = PMD ? uint32_t(c.r[LA(la, LA_REG)].r) : 0;
 	uint32_t const parallel_dm_dreg = DMD ? uint32_t(c.r[LA(la, LA_REG2)].r) : 0;
-	if (!compute_plain<K>(c, la)) [[unlikely]]
-		LOP_BAIL();
+	compute_commit<K>(c, la, f, r, r2);
 
 	if (PMD)        // dreg -> PM
 		d->ram_write(pa, parallel_pm_dreg);
@@ -511,8 +518,10 @@ template <int K, bool POST, bool G, bool D, bool Outer>
 void adsp21062_device::lop_dreg_dmpm(adsp21062_device *d, pm_cell *cell)
 {
 	sharc_internal_state &c = *d->m_core;
-	const uint64_t op = cell->word;
 	const leaf_arg *const la = d->args_of(cell);
+	uint32_t f = 0, r = 0, r2 = 0;
+	if (!compute_check<K>(c, la, f, r, r2)) [[unlikely]]
+		LOP_BAIL();
 	const unsigned i = LA(la, LA_I);
 
 	sharc_internal_state::SHARC_DAG &dag = G ? c.dag2 : c.dag1;
@@ -528,8 +537,7 @@ void adsp21062_device::lop_dreg_dmpm(adsp21062_device *d, pm_cell *cell)
 	else if (!ram_addr(a) || watched) [[unlikely]]
 		return lop_dreg_dmpm<K, POST, G, D, true>(d, cell);
 	uint32_t const parallel_dreg = D ? uint32_t(c.r[LA(la, LA_REG)].r) : 0;
-	if (!compute_plain<K>(c, la)) [[unlikely]]
-		LOP_BAIL();
+	compute_commit<K>(c, la, f, r, r2);
 
 	if (D)
 		Outer ? d->outer_write(a, parallel_dreg) : d->ram_write(a, parallel_dreg);
@@ -544,8 +552,10 @@ template <int K, bool PM, bool WR, bool U, bool Outer>
 void adsp21062_device::lop_immmod(adsp21062_device *d, pm_cell *cell)
 {
 	sharc_internal_state &c = *d->m_core;
-	const uint64_t op = cell->word;
 	const leaf_arg *const la = d->args_of(cell);
+	uint32_t f = 0, r = 0, r2 = 0;
+	if (!compute_check<K>(c, la, f, r, r2)) [[unlikely]]
+		LOP_BAIL();
 	const unsigned i = LA(la, LA_I);
 	uint32_t const mod = uint32_t(int32_t(int8_t(LA(la, LA_M))));
 
@@ -561,8 +571,7 @@ void adsp21062_device::lop_immmod(adsp21062_device *d, pm_cell *cell)
 	else if (!ram_addr(a) || watched) [[unlikely]]
 		return lop_immmod<K, PM, WR, U, true>(d, cell);
 	uint32_t const parallel_dreg = WR ? uint32_t(c.r[LA(la, LA_REG)].r) : 0;
-	if (!compute_plain<K>(c, la)) [[unlikely]]
-		LOP_BAIL();
+	compute_commit<K>(c, la, f, r, r2);
 
 	if (WR)
 		Outer ? d->outer_write(a, parallel_dreg) : d->ram_write(a, parallel_dreg);
@@ -577,7 +586,6 @@ template <int K>
 void adsp21062_device::lop_dreg2dreg(adsp21062_device *d, pm_cell *cell)
 {
 	sharc_internal_state &c = *d->m_core;
-	const uint64_t op = cell->word;
 	const leaf_arg *const la = d->args_of(cell);
 	uint32_t const parallel_dreg = uint32_t(c.r[LA(la, LA_REG)].r);
 	if (!compute_plain<K>(c, la)) [[unlikely]]
