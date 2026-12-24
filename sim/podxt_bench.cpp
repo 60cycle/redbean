@@ -3,6 +3,11 @@
 // bit-identical, and the frames are timed. See re/PERF-LOG.md.
 //
 //   podxt_bench oracle [quick|full] [ftz|default]   hashes of the sessions (default: quick, both float modes)
+//   podxt_bench diff [every] [line] [seconds] [ftz] [poison]   the DSP's fast paths against its plain interpreter: a
+//                                                    session run both ways must hash the same. every > 0: an interrupt
+//                                                    line (default 29) changes at every Nth write to internal memory.
+//                                                    poison: denormals, infinities and NaNs appear in the speaker
+//                                                    filters' memory, which the fast paths leave to the interpreter
 //   podxt_bench bench [reps] [seconds] [ftz|default] [alone] [csv]   time per frame on the benchmark presets
 //   podxt_bench survey [ftz|default]                 cost of every preset
 //   podxt_bench hist <preset> [seconds]              where the DSP executes: instruction counts by address
@@ -524,6 +529,73 @@ int main(int argc, char** argv)
 		return 0;
 	}
 
+	if (mode == "diff")
+	{
+		// The trace hook turns the predecoded runs off, so the second run is the interpreter instruction by instruction.
+		// The firmware never changes an interrupt line in the middle of a run by itself; the writes do it here, to
+		// show that a run ends where the plain interpreter would take the interrupt.
+		const int every = int(number(0, 0));
+		const int line = int(number(1, 29));
+		const double each = number(2, 1.0);
+		const bool ftz = has("ftz"), poison = has("poison");
+		struct Inject { adsp21062_device* cpu = nullptr; unsigned long every = 0, writes = 0, changes = 0; int line = 0; };
+		struct Result { uint64_t audio, events, state; unsigned long writes, changes; std::string fault; };
+		auto run1 = [&](bool _plain) -> Result
+		{
+			Inject inj;
+			inj.every = static_cast<unsigned long>(every);
+			inj.line = line;
+			Session s(flash, ftz, true);
+			auto& cpu = s.m->dsp().cpu;
+			inj.cpu = &cpu;
+			if (_plain) cpu.trace = [](uint32_t) {};
+			if (every > 0)
+			{
+				cpu.watch_lo = 0x8000;
+				cpu.watch_hi = 0xE000;
+				cpu.watch = [&inj](uint32_t, uint32_t, uint32_t)
+				{
+					if (++inj.writes % inj.every == 0) { ++inj.changes; inj.cpu->set_irq_line(inj.line, (inj.changes & 1) != 0); }
+				};
+			}
+			if (!poison)
+				sessionTour(s, std::vector<int>{5, 0, 17}, each);
+			else
+			{
+				// The firmware's own numbers are all normal ones, so nothing in a session makes a fast path give up on a
+				// float. Here some appear where the two speaker filters keep their samples (0xC742 and 0xC59F in this
+				// firmware), now and then one that stays (an infinity, a NaN), and in their coefficients (0x9F9C, 0x9F70).
+				static constexpr uint32_t mild[6] = {0x00000001, 0x80012345, 0x7f7fffff, 0x00800000, 0x80000000, 0xff7ffff0};
+				static constexpr uint32_t harsh[3] = {0x7f800000, 0x7fc00000, 0xffa00001};
+				uint32_t k = 0;
+				s.boot();
+				s.plucks(true);
+				for (const int p : {5, 0, 17})
+				{
+					s.program(p);
+					for (uint64_t left = frames(each); left != 0; ++k)
+					{
+						const uint64_t n = std::min<uint64_t>(left, 97);
+						s.run(n);
+						left -= n;
+						if (k % 64 == 63)
+							cpu.dm_poke((k & 64) ? 0x9F9C + (k / 64 * 5) % 0x39 : 0x9F70 + (k / 64 * 7) % 0x24, mild[k / 64 % 2]);
+						else
+							cpu.dm_poke((k & 1) ? 0xC742 + (k * 7) % 0x38 : 0xC59F + (k * 11) % 0x121, k % 16 == 15 ? harsh[k / 16 % 3] : mild[k % 6]);
+					}
+				}
+			}
+			const uint64_t state = s.finalState();
+			return {s.audio.h, s.events.h, state, inj.writes, inj.changes, s.m->fault()};
+		};
+		const Result a = run1(false), b = run1(true);
+		printf("fast  : audio %016" PRIx64 " events %016" PRIx64 " state %016" PRIx64 " writes %lu changes %lu fault '%s'\n", a.audio, a.events, a.state, a.writes, a.changes, a.fault.c_str());
+		printf("plain : audio %016" PRIx64 " events %016" PRIx64 " state %016" PRIx64 " writes %lu changes %lu fault '%s'\n", b.audio, b.events, b.state, b.writes, b.changes, b.fault.c_str());
+		const bool same = a.audio == b.audio && a.events == b.events && a.state == b.state && a.writes == b.writes && a.fault == b.fault;
+		printf("%s\n", same ? "DIFF-SAME" : "DIFF-DIFFERENT");
+		return same ? 0 : 1;
+	}
+
 	if (mode == "bench")
 	{
 		if (fpModes.empty()) fpModes = {true};
@@ -686,6 +758,6 @@ int main(int argc, char** argv)
 		return 0;
 	}
 
-	fprintf(stderr, "usage: podxt_bench oracle|bench|survey|hist|boot ... (see the top of podxt_bench.cpp)\n");
+	fprintf(stderr, "usage: podxt_bench oracle|diff|bench|survey|hist|play|boot ... (see the top of podxt_bench.cpp)\n");
 	return 1;
 }
