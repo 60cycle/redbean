@@ -212,16 +212,25 @@ private:
 	// modifier it would otherwise take out of the word at every execution, one a byte (see LA_X in sharcfast.hxx).
 	// They are valid while the cell holds the leaf handler: every write to the word puts fop_decode back.
 	// (A type of its own, not a character type: the compiler then knows that writing a register does not change them.)
-	// For a compute operation without an inline form (CK_OTHER) the note is the function that does just that operation.
+	// For a compute operation without an inline form (CK_OTHER) the note is the function that does just that operation,
+	// and after it the bytes of the leaf handlers for that kind (see LB_REG).
 	enum class leaf_arg : uint8_t {};
 	using compute_fn = void (*)(adsp21062_device *, uint32_t);
+	struct other_args
+	{
+		compute_fn compute;
+		leaf_arg b[8];
+	};
 	union pm_args
 	{
 		leaf_arg a[16];
-		compute_fn compute;
+		other_args o;
 	};
 	pm_args pm_arg[0x2000] = {};
-	const leaf_arg *args_of(const pm_cell *cell) const { return pm_arg[cell - pmem].a; }
+	// (Written as pointer arithmetic: the compiler then sees that the notes are at a fixed distance from the cell.)
+	const pm_args &notes_of(const pm_cell *cell) const { return *(pm_arg + (cell - pmem)); }
+	const leaf_arg *args_of(const pm_cell *cell) const { return notes_of(cell).a; }
+	const other_args *other_of(const pm_cell *cell) const { return &notes_of(cell).o; }
 
 	// For run_simple: the address where the straight code it is in ends, or RUN_IRQ once an interrupt line has
 	// changed, which ends the run after the instruction that did it.
@@ -466,6 +475,8 @@ private:
 	template <int K, bool POST, bool G, bool D, bool Outer = false> static void lop_dreg_dmpm(adsp21062_device *d, pm_cell *cell);
 	template <int K, bool PM, bool WR, bool U, bool Outer = false> static void lop_immmod(adsp21062_device *d, pm_cell *cell);
 	template <int K> static void lop_dreg2dreg(adsp21062_device *d, pm_cell *cell);
+	static void lop_compute_other(adsp21062_device *d, pm_cell *cell);
+	template <bool PM, bool WR, bool U> static void lop_immmod_other(adsp21062_device *d, pm_cell *cell);
 	ATTR_NOINLINE bool run_simple();
 
 	// Float add/subtract/multiply without side effects: return the result and OR the ASTAT/STKY bits they raise into

@@ -501,3 +501,56 @@ Learned: where the mispredicted branches are now (`perf record -j any,u -e ex_re
 a frame): half at the dispatch loop's call of the handlers, mostly in the first stretch of a run (the set-up code
 between the loops, each address a few times a frame), 22 % at the 8051's opcode switch, 5 % at the call for an
 instruction that is not simple, 3 % inside the multiply-accumulate handler (the circular buffers' wrap).
+
+### 11. The other compute operations with a memory access (kept: -0.9 % instructions, -2.0 % cycles)
+
+Profile after experiment 8 (preset 5): the generic handlers for `compute, DM(I, modifier) <-> register` with a
+compute operation that has no inline form (clip, fixed-point add, absolute value, comparison ...) 4.3 % of the
+cycles: about 75 instructions a frame at 62 host instructions each, the operation itself not counted. Five
+registers are saved and restored because the operation is a call in the middle, and the register numbers are taken
+out of the instruction word again each time.
+
+Hypothesis: a handler with the numbers decoded once and without the saved registers costs half. Expected: 1.5 %
+fewer instructions.
+
+First attempt, discarded: the call stays in the middle and what the memory access needs is worked out again after
+it. 102 727 -> 103 262 instructions per frame on preset 5 (+0.5 %): as dear as before, as the device and the cell
+still have to be kept across the call.
+
+Change: the memory access is done first and the operation last, as a jump to its function, so the handler saves
+nothing. That order differs from the `sharcop_*` handler's, so the decoder gives an instruction this handler only
+when it cannot be told apart:
+- the operation reads and changes data registers, the multiplier's result registers and flags only (true of every
+  compute operation: none touches memory or an index register);
+- it cannot fail, as a failure would leave the memory access done: the ALU operations and the pairs of a
+  multiplication with an ALU operation that are in the list of experiment 4 qualify, the multiplier's own forms
+  and the moves from and to its result registers have cases that stop the emulation and stay with the generic
+  handler (`compute_movable`);
+- a register that is stored is read before either, as before;
+- a register that is loaded must not be one the operation reads or changes, or the generic handler is used: which
+  registers those are is taken from the fields that `COMPUTE`'s switch hands to the operation (`compute_regs`).
+- The instruction word and the function are taken before the access: an instruction can write over itself.
+An address outside internal RAM or a watched one goes to the `sharcop_*` handler untouched, as in the other leaf
+handlers. On the way: the notes of a cell are reached by pointer arithmetic, which the compiler turns into a fixed
+offset from the cell (as an array index it took four instructions; the generic handlers gain from that as well).
+Preset 5: 102 727 -> 101 596 instructions per frame.
+
+Against experiment 10 (`bench_ab.py --rounds 8 --reps 3 --seconds 3`, four builds in turn):
+
+| preset | instructions/frame | cycles/frame |
+|---|---|---|
+| p06 | 61 270 -> 60 657 (-1.0 %) | 15 303 -> 14 943 (-2.4 %) |
+| p00 | 75 507 -> 74 939 (-0.8 %) | 18 174 -> 17 861 (-1.7 %) |
+| p17 | 83 084 -> 82 554 (-0.6 %) | 20 491 -> 20 170 (-1.6 %) |
+| p43 | 87 081 -> 86 397 (-0.8 %) | 21 942 -> 21 680 (-1.2 %) |
+| p05 | 102 725 -> 101 594 (-1.1 %) | 25 416 -> 24 794 (-2.5 %) |
+| switch | 86 558 -> 85 978 (-0.7 %) | 21 640 -> 21 340 (-1.4 %) |
+| **all** | **81 933 -> 81 228 (-0.9 %)** | **20 302 -> 19 894 (-2.0 %)** |
+
+By round: cheaper in 7 of 8, by 0.8 to 2.9 % (the eighth was disturbed: 21 717 cycles where the other seven are
+19 894 to 20 141; the rounds of experiment 10's build are 20 302 to 20 556).
+
+Experiments 9 to 11 together, against experiment 8: instructions -3.1 %, cycles -5.1 % (20 964 -> 19 894), the
+dearest 64 frames -4.3 % to -6.0 % (preset switch: -1.0 %, inside its noise).
+
+Oracle: quick and full identical.

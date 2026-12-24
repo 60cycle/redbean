@@ -85,6 +85,43 @@ static constexpr int compute_kind(uint32_t compute)
 	X(0x5d0000, 0x7f0000) /* Fm = Fxm * Fym, Fa = ABS Fxa */ \
 	X(0x5f0000, 0x7f0000) /* Fm = Fxm * Fym, Fa = MIN(Fxa, Fya) */
 
+// Whether a memory access or a register move of the same instruction may be done before the operation instead of
+// after it (lop_immmod_other): the operation must be one that cannot fail, as then the order would show in what is
+// left behind. Of the list above those are the ALU's and the pairs of a multiplication with an ALU operation; the
+// multiplier's own forms and the moves from and to its result registers have cases that stop the emulation.
+static constexpr bool compute_movable(uint32_t compute)
+{
+	if (compute & 0x400000)
+	{
+		const unsigned multiop = (compute >> 16) & 0x3f;
+		return multiop == 0x04 || multiop == 0x05 || multiop == 0x1c || multiop == 0x1d || multiop == 0x1f;
+	}
+	return ((compute >> 20) & 0x3) == 0;
+}
+
+// The data registers such an operation reads or changes, a bit each, by the fields of the word that COMPUTE's switch
+// hands to it: a field that the operation does not use is not a register (it is zero, which would be R0).
+static constexpr unsigned compute_regs(uint32_t compute)
+{
+	const unsigned n = 1u << ((compute >> 8) & 0xf), x = 1u << ((compute >> 4) & 0xf), y = 1u << (compute & 0xf);
+	if (compute & 0x400000)	// two results, and two operands each from a quarter of the registers
+		return 1u << ((compute >> 16) & 0xf) | 1u << ((compute >> 12) & 0xf) | n | 1u << ((compute >> 6) & 0x3) |
+			1u << (((compute >> 4) & 0x3) + 4) | 1u << (((compute >> 2) & 0x3) + 8) | 1u << ((compute & 0x3) + 12);
+	const unsigned op = (compute >> 12) & 0xff;
+	if ((op & 0x70) == 0x70)	// sum and difference at once: the second result's register is in the operation's bits
+		return 1u << (op & 0xf) | n | x | y;
+	switch (op)
+	{
+		case 0x0a: case 0x8a:	// COMP: two operands, no result
+			return x | y;
+		case 0x21: case 0x22: case 0x29: case 0x2a: case 0x30: case 0x43:	// one operand
+		case 0xa1: case 0xa2: case 0xb0: case 0xc4: case 0xc5: case 0xc9: case 0xca:
+			return n | x;
+		default:
+			return n | x | y;
+	}
+}
+
 // compute is Sel in the bits of Mask: with those known here, the compiler keeps the one case of COMPUTE's switches
 template <uint32_t Sel, uint32_t Mask>
 void adsp21062_device::compute_op(adsp21062_device *d, uint32_t compute)
@@ -128,13 +165,13 @@ ATTR_FORCE_INLINE void adsp21062_device::compute_k(uint32_t opcode, const pm_arg
 	else if (K == CK_FMUL)
 		compute_fmul((opcode >> 8) & 0xf, (opcode >> 4) & 0xf, opcode & 0xf);
 	else if (K == CK_OTHER)
-		args.compute(this, opcode);
+		args.o.compute(this, opcode);
 }
 
 template <auto F>
 void adsp21062_device::fop_call(adsp21062_device *d, pm_cell *cell)
 {
-	(d->*F)(cell->word, d->pm_arg[cell - d->pmem]);
+	(d->*F)(cell->word, d->notes_of(cell));
 }
 
 // What every program memory word starts as, and goes back to when it is written. (The cell comes as an argument
@@ -593,6 +630,47 @@ void adsp21062_device::lop_dreg2dreg(adsp21062_device *d, pm_cell *cell)
 	c.r[LA(la, LA_I)].r = int32_t(parallel_dreg);
 }
 
+// The same forms with a compute operation that has no inline form (CK_OTHER): the function the decoder found for it
+// is called where the others put their results into the core. The bytes, after the function: the data register, the
+// index register and the modifier.
+enum { LB_REG = 0, LB_I, LB_M };
+
+/* compute, always executed (sharcop_compute) */
+void adsp21062_device::lop_compute_other(adsp21062_device *d, pm_cell *cell)
+{
+	return d->other_of(cell)->compute(d, op_get_compute(cell->word));
+}
+
+/* compute / dreg <-> DM|PM, immediate modify, always executed (sharcop_compute_*_immmod) */
+// The memory access comes first here and the compute operation last, as a jump to its function, where the sharcop_*
+// handler computes first. The decoder gives an instruction this handler only if that cannot be told apart (see
+// compute_movable): the operation reads and changes data registers, the multiplier's result registers and flags,
+// never memory or an index register, and it cannot fail; a register that is stored is read before either; a register
+// that is loaded is not one the operation reads or changes.
+template <bool PM, bool WR, bool U>
+void adsp21062_device::lop_immmod_other(adsp21062_device *d, pm_cell *cell)
+{
+	sharc_internal_state &c = *d->m_core;
+	const other_args *const o = d->other_of(cell);
+	const leaf_arg *const lb = o->b;
+	const unsigned i = LA(lb, LB_I);
+	uint32_t const mod = uint32_t(int32_t(int8_t(LA(lb, LB_M))));
+	sharc_internal_state::SHARC_DAG &dag = PM ? c.dag2 : c.dag1;
+	const uint32_t at = dag.i[i];
+	const uint32_t a = U ? at : at + mod;
+	if (!ram_addr(a) || (WR && a < d->watch_hi && a >= d->watch_lo)) [[unlikely]]
+		LOP_BAIL();
+	const compute_fn compute = o->compute;
+	const uint32_t opcode = op_get_compute(cell->word);	// taken before the access: an instruction can write over itself
+	if (WR)
+		d->ram_write(a, uint32_t(c.r[LA(lb, LB_REG)].r));
+	else
+		c.r[LA(lb, LB_REG)].r = int32_t(d->ram_read(a));
+	if (U)      /* post-modify with update */
+		post_modify(dag, i, at, mod);
+	return compute(d, opcode);
+}
+
 #undef LOP_BAIL
 #undef LA
 
@@ -618,7 +696,8 @@ adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simp
 	const bool always = op_get_cond(op) == 0x1f;
 	const fast_op old = m_sharc_fast[(op >> 39) & 0x1ff];
 	if (k == CK_OTHER)
-		_args.compute = compute_fn_of(op_get_compute(op));	// for the fop_* handlers; the leaf handlers have none of this kind
+		_args.o = { compute_fn_of(op_get_compute(op)), {} };	// the function, then the bytes of the leaf handlers of this kind
+	const auto lb = [&_args](int n, unsigned v) { _args.o.b[n] = leaf_arg(uint8_t(v)); };
 
 	if ((top & 0xe000) == 0x2000)	// compute, dreg <-> DM, dreg <-> PM
 	{
@@ -649,8 +728,10 @@ adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simp
 		static const fast_op leaf[CK_OTHER] = LOP_EACH_K(X);
 #undef X
 		_simple = true;
-		if (!always || k == CK_OTHER)
+		if (!always)
 			return t[k][always];
+		if (k == CK_OTHER)
+			return &adsp21062_device::lop_compute_other;
 		leaf_compute_args(_args, k, op_get_compute(op));
 		return leaf[k];
 	}
@@ -689,7 +770,19 @@ adsp21062_device::fast_op adsp21062_device::decode_fast(uint64_t op, bool &_simp
 		if (!always)
 			return old;
 		if (k == CK_OTHER)
-			return t[k][(top >> 8) & 1][(top >> 7) & 1][(op >> 38) & 1];
+		{
+			static const fast_op other[2][2][2] = { LOP_BB(lop_immmod_other, false), LOP_BB(lop_immmod_other, true) };
+			const uint32_t compute = op_get_compute(op);
+			const unsigned dreg = (op >> 23) & 0xf;
+			const bool store = (top >> 7) & 1;
+			if (_args.o.compute == &adsp21062_device::compute_op_any || !compute_movable(compute) ||
+				(!store && (compute_regs(compute) >> dreg & 1)))
+				return t[k][(top >> 8) & 1][store][(op >> 38) & 1];
+			lb(LB_REG, dreg);
+			lb(LB_I, (op >> 41) & 0x7);
+			lb(LB_M, unsigned(op_get_reladdr(op)));
+			return other[(top >> 8) & 1][store][(op >> 38) & 1];
+		}
 		leaf_compute_args(_args, k, op_get_compute(op));
 		la(LA_REG, (op >> 23) & 0xf);
 		la(LA_I, (op >> 41) & 0x7);
