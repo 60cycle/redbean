@@ -8,8 +8,8 @@
 adsp21062_device::adsp21062_device()
 	: m_boot_mode(BOOT_MODE_NOBOOT)
 {
-	m_heap_core = std::make_unique<sharc_internal_state>();
-	m_core = m_heap_core.get();
+	static_assert(sizeof(sharc_internal_state) <= sizeof(core_block::room) && alignof(sharc_internal_state) <= alignof(core_block));
+	new (m_core.room) sharc_internal_state();
 	memset(m_core, 0, sizeof(sharc_internal_state));
 	for (int i = 0; i < 4; i++) m_flag_out_cb[i] = { this, i };
 	for (auto &op : m_core->dma_op) op.timer = new emu_timer;
@@ -30,6 +30,7 @@ adsp21062_device::~adsp21062_device()
 	delete m_core->delayed_iop_timer;
 }
 
+adsp21062_device::sharc_internal_state *adsp21062_device::state() { return m_core; }
 uint32_t adsp21062_device::pc() const { return m_core->pc; }
 uint32_t adsp21062_device::imask() const { return m_core->imask; }
 uint32_t adsp21062_device::mode2() const { return m_core->mode2; }

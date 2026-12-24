@@ -239,6 +239,14 @@ struct alignas(16) adsp21062_device::sharc_internal_state
 };
 
 
+inline adsp21062_device::sharc_internal_state *adsp21062_device::core_block::operator->() const
+{
+	return std::launder(reinterpret_cast<sharc_internal_state *>(const_cast<unsigned char *>(room)));
+}
+inline adsp21062_device::sharc_internal_state &adsp21062_device::core_block::operator*() const { return *operator->(); }
+inline adsp21062_device::core_block::operator sharc_internal_state *() const { return operator->(); }
+
+
 // SHARC memory operations
 
 // memory operations: see sharc_core.cpp (21065L map)

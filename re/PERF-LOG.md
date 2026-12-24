@@ -606,3 +606,43 @@ Exactness, beyond the oracle (quick and full identical), as the oracle sees the 
   (a masked line), and at every 61st (the host interrupt, which makes the firmware fail: identically). All ways out
   of the loop are then taken: after one, two and three instructions, at an interrupt in a stretch (519 095 times),
   at the loop's last instruction (1 755 572) and at its last pass (120 048).
+
+### 13. The processor state inside the device (kept on top of 12: -2.0 % instructions, -1.6 to -2.0 % cycles)
+
+Every handler starts by loading the pointer to the DSP's state (`m_core`, a heap object) from the device, then
+works through that pointer and through the device at once.
+
+Hypothesis: with the state inside the device there is no pointer to load: one instruction less per DSP instruction,
+1.5 % of all. A load like that is seldom on the critical path, so the cycles may not follow.
+
+Change: the device holds the room for the state as its first member, the constructor makes the object there, and
+`m_core->` is an accessor that gives that address (the struct itself stays where it is defined, after the class).
+The 2496 bytes move from the heap into the device (3072 reserved, checked when compiling); one allocation less.
+
+Alone, against experiment 11 (two runs of 8 rounds): instructions 81 228 -> 80 029 (-1.5 %); cycles +0.4 % and
+-0.1 % by the lowest values, -0.7 % and -0.2 % by round. Inside the noise: on its own it would have gone.
+
+On top of experiment 12 it frees the register that the dispatch loop was short of (the device and its state were
+two): the loop no longer spills.
+
+Against experiment 12 (the same two runs as there):
+
+| preset | instructions/frame | cycles/frame, two runs |
+|---|---|---|
+| p06 | 59 141 -> 58 161 (-1.7 %) | -0.8 %, -1.2 % |
+| p00 | 73 585 -> 72 039 (-2.1 %) | -1.7 %, -1.9 % |
+| p17 | 80 958 -> 79 252 (-2.1 %) | -2.2 %, -2.2 % |
+| p43 | 84 543 -> 82 777 (-2.1 %) | -1.9 %, -2.1 % |
+| p05 | 99 394 -> 97 320 (-2.1 %) | -1.8 %, -2.0 % |
+| switch | 84 391 -> 82 608 (-2.1 %) | -2.0 %, -1.7 % |
+| **all** | **79 524 -> 77 910 (-2.0 %)** | **-1.6 %** (19 601 -> 19 280), **-2.0 %** (19 643 -> 19 259) |
+
+By round: cheaper in 15 of 16, by 1.7 % on average.
+
+Experiments 12 and 13 together, against experiment 11: instructions -4.1 %, cycles -3.5 % and -3.8 % (cheaper in
+all 16 rounds), the dearest 64 frames -2.1 % to -4.4 %.
+
+Oracle: quick and full identical. The checks of experiment 12 were run on this build.
+
+Learned: an instruction taken out of every handler is not a cycle taken out. What decided here was the register it
+freed in the one loop that had none to spare.

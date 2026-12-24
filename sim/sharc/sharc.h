@@ -10,6 +10,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <new>
 
 #include <utility>
 
@@ -30,13 +31,30 @@ public:
 
 
 	struct alignas(16) sharc_internal_state;
+
+private:
+	// The processor's state is part of the device, and the first thing in it: m_core-> is then a fixed distance from
+	// the device, not a pointer to load in every instruction. (The struct is defined in sharcinternal.ipp, after this
+	// class, so what is here is the room for it. The constructor makes the object there.)
+	struct core_block
+	{
+		alignas(16) unsigned char room[0xc00];
+		inline sharc_internal_state *operator->() const;
+		inline sharc_internal_state &operator*() const;
+		inline operator sharc_internal_state *() const;
+	};
+	core_block m_core;
+
+public:
 	adsp21062_device();
 	~adsp21062_device();
+	adsp21062_device(const adsp21062_device &) = delete;
+	adsp21062_device &operator=(const adsp21062_device &) = delete;
 	void reset(uint32_t pc);
 	void run(int cycles);
 	void set_irq_line(int bit, bool state);
 	void set_flag_input(int flag_num, int state);
-	sharc_internal_state *state() { return m_core; }
+	sharc_internal_state *state();
 	uint32_t pc() const;
 	uint32_t imask() const;
 	uint32_t mode2() const;
@@ -284,8 +302,6 @@ private:
 
 
 
-	sharc_internal_state *m_core;
-
 	sharc_boot_mode m_boot_mode;
 
 
@@ -295,7 +311,6 @@ private:
 	opcode_func m_sharc_op[512];
 	fast_op m_sharc_fast[512];	// m_sharc_op as fast_ops: what an instruction without a specialised handler decodes to
 
-	std::unique_ptr<sharc_internal_state> m_heap_core;
 	uint8_t m_flag_pending_val[4];
 	bool m_write_stalled_pending_val;
 	bool m_flag_pending[4];
