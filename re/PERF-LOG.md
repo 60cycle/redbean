@@ -433,3 +433,35 @@ program would read them, every 0x2000 frames and at the end).
 The dearest 64 frames did not change (-1.9 % to +1.2 %, inside their noise). Counted in an instrumented copy: 4 to
 5 % of the steps still take the slow path, and they come in stretches: while the second serial port (MIDI out)
 sends a byte its countdown runs for 1000 steps, and those are the dear blocks now.
+
+### 9. The dispatch loop's bookkeeping, once more (kept: -1.2 % instructions, -0.7 to -1.3 % cycles)
+
+Profile after experiment 8 (preset 5): `run_simple` 25 % of the cycles, 25 400 of 105 000 micro-operations a frame,
+about 1010 dispatches: 14 host instructions each around the call. Three of them are there only because of how the
+loop is written: the history index is copied to be widened, and the instruction's address is kept twice (one copy
+to store, one incremented copy across the call).
+
+Hypothesis: with the history position as a pointer and the address incremented after the call the loop is 12
+instructions. Expected: 2 % fewer instructions, 1 % fewer cycles, which is at the edge of what can be measured.
+
+Change: `run_simple` keeps a pointer into `m_run_astat` where it kept an index, and counts the address after the
+call. Nothing else. The main copy of the loop is 13 instructions now (the compiler keeps the run's end in a
+register for the comparison after the loop), the copy for the first stretch of a run 15, as before.
+
+Against experiment 8 (`bench_ab.py --reps 3 --seconds 3`, 6 and 8 rounds, three and four builds in turn; load
+average 12 to 17):
+
+| preset | instructions/frame | cycles/frame, two runs |
+|---|---|---|
+| p06 | 62 725 -> 61 918 (-1.3 %) | -0.3 %, -1.0 % |
+| p00 | 77 101 -> 76 201 (-1.2 %) | -0.5 %, -1.6 % |
+| p17 | 84 977 -> 83 938 (-1.2 %) | -0.9 %, -1.3 % |
+| p43 | 89 223 -> 88 131 (-1.2 %) | -1.0 %, -0.9 % |
+| p05 | 105 085 -> 103 782 (-1.2 %) | -1.2 %, -1.6 % |
+| switch | 88 372 -> 87 353 (-1.2 %) | -1.1 %, -1.1 % |
+| **all** | **83 822 -> 82 794 (-1.2 %)** | **-0.7 %** (20 909 -> 20 774), **-1.3 %** (20 964 -> 20 702) |
+
+Small against the noise of one run (the ranges over the rounds are 1 to 2 %), so by round: the new build was the
+cheaper one in 13 of the 14 rounds, by 1.1 % on average (0.3 % worse to 2.3 % better). Kept on that.
+
+Oracle: quick identical (and full, with the two experiments that follow).
