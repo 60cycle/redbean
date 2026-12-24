@@ -465,3 +465,39 @@ Small against the noise of one run (the ranges over the rounds are 1 to 2 %), so
 cheaper one in 13 of the 14 rounds, by 1.1 % on average (0.3 % worse to 2.3 % better). Kept on that.
 
 Oracle: quick identical (and full, with the two experiments that follow).
+
+### 10. Index register writes without the slow path (kept: -1.0 % instructions, -1.9 to -2.8 % cycles)
+
+Profile after experiment 8 (preset 5): `SET_UREG_slow` 2.2 % of the cycles for 2.0 % of the micro-operations, about
+62 calls a frame. It is what every write to a register that is not a data register goes through: a switch over the
+register's group. Nearly all of the calls load an index, modify, length or base register (I, M, L, B: the set-up
+before a loop). A call costs 33 host instructions: two registers saved, a stack guard (one case of the switch calls
+through a `std::function`), a jump table that every caller shares, then one store.
+
+Hypothesis: these four groups are plain stores and can be done where the write is. Expected: 25 fewer host
+instructions a call, 1.5 % of all, and 1 to 1.5 % of the cycles.
+
+Change: `SET_UREG` handles I, M, L and B itself, with the same assignments as the slow function (B also loads I);
+anything else still goes there.
+
+Against experiment 9 (the same two runs):
+
+| preset | instructions/frame | cycles/frame, two runs |
+|---|---|---|
+| p06 | 61 918 -> 61 270 (-1.0 %) | -2.1 %, -1.5 % |
+| p00 | 76 201 -> 75 507 (-0.9 %) | -2.9 %, -2.0 % |
+| p17 | 83 938 -> 83 084 (-1.0 %) | -2.6 %, -1.5 % |
+| p43 | 88 131 -> 87 081 (-1.2 %) | -3.5 %, -2.6 % |
+| p05 | 103 782 -> 102 725 (-1.0 %) | -3.0 %, -1.9 % |
+| switch | 87 353 -> 86 558 (-0.9 %) | -2.4 %, -1.8 % |
+| **all** | **82 794 -> 81 933 (-1.0 %)** | **-2.8 %** (20 774 -> 20 204), **-1.9 %** (20 702 -> 20 302) |
+
+By round: cheaper in all 14, by 2.1 % on average. Twice what the instructions alone would give: what went was a
+jump through a table shared by all callers, which the processor predicts badly, and a stack guard.
+
+Oracle: quick identical (and full, with experiment 11).
+
+Learned: where the mispredicted branches are now (`perf record -j any,u -e ex_ret_brn_misp:u`, preset 5, about 60
+a frame): half at the dispatch loop's call of the handlers, mostly in the first stretch of a run (the set-up code
+between the loops, each address a few times a frame), 22 % at the 8051's opcode switch, 5 % at the call for an
+instruction that is not simple, 3 % inside the multiply-accumulate handler (the circular buffers' wrap).

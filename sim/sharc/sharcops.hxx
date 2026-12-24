@@ -222,6 +222,18 @@ inline void adsp21062_device::SET_UREG(int ureg, uint32_t data)
 {
 	if (ureg < 0x10)
 		m_core->r[ureg].r = int32_t(data);
+	else if (ureg < 0x50)   // I, M, L and B, as SET_UREG_slow has them: the index registers are loaded all the time
+	{
+		sharc_internal_state::SHARC_DAG &dag = (ureg & 0x8) ? m_core->dag2 : m_core->dag1;
+		const int reg = ureg & 0x7;
+		switch (ureg >> 4)
+		{
+			case 0x1:   dag.i[reg] = data; break;
+			case 0x2:   dag.m[reg] = data; break;
+			case 0x3:   dag.l[reg] = data; break;
+			default:    dag.b[reg] = data; dag.i[reg] = data; break;    // loading B also loads the same value in I
+		}
+	}
 	else
 		SET_UREG_slow(ureg, data);
 }
