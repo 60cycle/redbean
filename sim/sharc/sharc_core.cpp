@@ -235,33 +235,50 @@ void adsp21062_device::fop_unimplemented(adsp21062_device *d, pm_cell *cell)
 // interrupt line changes. A counter loop's end is handled here, so that short loops stay in the run. False if not
 // even one instruction was simple.
 //
-// ASTAT as it was before each instruction goes into m_run_astat, one after the other, so that the last three are
-// there at the end whatever ended the run.
+// ASTAT as it was before each of the last three instructions is kept on the way (run() has what it is for), so that
+// it is there at the end whatever ended the run.
 bool adsp21062_device::run_simple()
 {
 	sharc_internal_state &c = *m_core;
-	m_run_astat[0] = c.astat_old_old_old;
-	m_run_astat[1] = c.astat_old_old;
-	m_run_astat[2] = c.astat_old;
-	uint32_t *h = m_run_astat + 3;	// where ASTAT before the next instruction goes
-	uint32_t *const h_end = h + std::min(uint32_t(c.icount), RUN_MAX);	// room for the instructions before it
+	uint32_t before1 = c.astat_old, before2 = c.astat_old_old, before3 = c.astat_old_old_old;	// the newest first
+	const uint32_t room0 = std::min(uint32_t(c.icount), RUN_MAX);
+	uint32_t room = room0;	// the instructions the run may still execute
 	uint32_t at = c.daddr;	// the next instruction
-	m_run_end = at;	// not RUN_IRQ
 
-	// Straight code from 'cell', the instruction at 'at': up to m_run_end if nothing ends the run before. The cell
-	// after the last one executed.
-	const auto straight = [&](pm_cell *cell) -> pm_cell *
+	// Straight code from 'cell', the instruction at 'pc': up to m_run_stop if nothing ends the run before. The cell
+	// after the last one executed. Each instruction's ASTAT goes where the oldest of the three was, so nothing is
+	// moved on the way: only when the stretch ends after one or two of three are the names put right.
+	const auto straight = [&](pm_cell *cell, uint32_t pc) -> pm_cell *
 	{
-		do
+		if (!(cell->word & PM_SIMPLE)) return cell;
+		c.pc = pc;
+		for (;;)
 		{
-			if (!(cell->word & PM_SIMPLE)) break;
-			*h++ = c.astat;
-			c.pc = at;
+			before3 = c.astat;
 			cell->fn(this, cell);
-			++at;
 			++cell;
-		} while (at < m_run_end);
-		return cell;
+			if (!(cell < m_run_stop && (cell->word & PM_SIMPLE)))
+			{
+				const uint32_t t = before3; before3 = before2; before2 = before1; before1 = t;
+				return cell;
+			}
+			++c.pc;
+			before2 = c.astat;
+			cell->fn(this, cell);
+			++cell;
+			if (!(cell < m_run_stop && (cell->word & PM_SIMPLE)))
+			{
+				const uint32_t t = before1; before1 = before2; before2 = before3; before3 = t;
+				return cell;
+			}
+			++c.pc;
+			before1 = c.astat;
+			cell->fn(this, cell);
+			++cell;
+			if (!(cell < m_run_stop && (cell->word & PM_SIMPLE)))
+				return cell;
+			++c.pc;
+		}
 	};
 
 	for (bool more = true; more; )
@@ -269,60 +286,74 @@ bool adsp21062_device::run_simple()
 		const uint32_t o = at - 0x8000;
 		if (o >= 0x2000) break;
 		// straight ahead, up to the idle address or the loop end
-		uint32_t n = std::min(uint32_t(h_end - h), 0x2000 - o);
+		uint32_t n = std::min(room, 0x2000 - o);
 		if (const uint32_t d = idle_pc - at; d < n) n = d;
 		if (const uint32_t d = c.laddr.addr - at; d < n) n = d;
 		pm_cell *cell = &pmem[o];
 		if (n != 0)
 		{
-			m_run_end = at + n;
-			cell = straight(cell);
-			if (at != m_run_end) break;
+			m_run_stop = cell + n;
+			cell = straight(cell, at);
+			const uint32_t done = uint32_t(cell - &pmem[o]);
+			at += done;
+			room -= done;
+			if (cell != m_run_stop) break;
 		}
 
 		// the last instruction of a counter loop, which 'cell' is: count, then leave the loop or go back to its top
-		if (h == h_end || at != c.laddr.addr || at == idle_pc || (c.stky & LSEM) || c.laddr.loop_type == 0 ||
-			at - 0x8000 >= 0x2000)
+		// (not at the first address of all: its cell is what m_run_stop is after an interrupt line has changed)
+		if (room == 0 || at != c.laddr.addr || at == idle_pc || (c.stky & LSEM) || c.laddr.loop_type == 0 ||
+			at - 0x8001 >= 0x1fff)
 			break;
 		// From the top the same stretch leads here again, if the top is before this and the idle address not in
 		// between. Then all of the above holds for the passes that follow as well, as nothing a simple instruction
 		// does changes the loop or the stacks. What is left to check is that a whole pass fits, and that the
 		// instructions are still simple: they may write over each other.
 		const uint32_t top = TOP_PC(), len = at - top;	// len: the instructions of a pass, without the last one
-		const bool again = top - 0x8000 < 0x2000 && top < at && idle_pc - top > len && len < uint32_t(h_end - m_run_astat);
-		const uint32_t *const h_again = again ? h_end - len : h;	// a whole pass fits while h is below it
-		m_run_end = at;
-		for (;;)
+		const bool again = top - 0x8000 < 0x2000 && top < at && idle_pc - top > len;
+		const uint32_t pass = again ? len + 1 : RUN_MAX;	// what must be left for this instruction and a pass to follow
+		m_run_stop = cell;	// where a pass ends, and while it is that no interrupt line has changed
+		for (;;)	// 'at' is this instruction's address here, and put right wherever the loop is left
 		{
 			if (!(cell->word & PM_SIMPLE)) { more = false; break; }
-			*h++ = c.astat;
+			before3 = before2;
+			before2 = before1;
+			before1 = c.astat;
 			if (--c.curlcntr == 0)
 			{
 				POP_LOOP();
 				POP_PC();
+				--room;
 				c.pc = at++;
 				cell->fn(this, cell);
-				more = m_run_end != RUN_IRQ;
+				more = m_run_stop == cell;
 				break;
 			}
-			c.pc = at = top;	// as CHANGE_PC() leaves it: the instruction runs with the loop top as its pc
+			c.pc = top;	// as CHANGE_PC() leaves it: the instruction runs with the loop top as its pc
 			cell->fn(this, cell);
-			if (m_run_end == RUN_IRQ) { more = false; break; }
-			if (h >= h_again) break;
-			cell = straight(cell - len);
-			if (at != m_run_end) { more = false; break; }
+			if (m_run_stop != cell) { --room; at = top; more = false; break; }
+			if (room <= pass) { --room; at = top; break; }
+			pm_cell *const end = straight(cell - len, top);
+			if (end != cell)
+			{
+				const uint32_t done = uint32_t(end - (cell - len));
+				at = top + done;
+				room -= 1 + done;
+				more = false;
+				break;
+			}
+			room -= pass;
 		}
 	}
-	const uint32_t m = uint32_t(h - (m_run_astat + 3));
-	if (m == 0)
+	if (room == room0)
 		return false;
 	c.daddr = at;
 	c.faddr = at + 1;
 	c.nfaddr = at + 2;
-	c.astat_old = h[-1];
-	c.astat_old_old = h[-2];
-	c.astat_old_old_old = h[-3];
-	c.icount -= int(m);
+	c.astat_old = before1;
+	c.astat_old_old = before2;
+	c.astat_old_old_old = before3;
+	c.icount -= int(room0 - room);
 	if (c.irq_pending != 0) check_interrupts();
 	return true;
 }

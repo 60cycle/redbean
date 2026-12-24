@@ -554,3 +554,55 @@ Experiments 9 to 11 together, against experiment 8: instructions -3.1 %, cycles 
 dearest 64 frames -4.3 % to -6.0 % (preset switch: -1.0 %, inside its noise).
 
 Oracle: quick and full identical.
+
+### 12. The flag history of the dispatch loop without stores (kept: -2.1 % instructions, -1.9 % cycles)
+
+Profile after experiment 11 (preset 5): `run_simple` still a quarter of the cycles. Of its 14 host instructions per
+DSP instruction, three keep ASTAT as it was before the instruction (a load, a store into an array, the array
+position), for the three history values that a `DO UNTIL` loop on a condition reads at its end.
+
+Measured first: the firmware never runs such a loop (an instrumented build over the quick oracle: 0 of 2.8 billion
+instructions with one on the loop stack), so the history is written 1000 times a frame and never read. It is state
+all the same, and the oracle hashes it. A probe without the stores (not exact, not kept): -2.7 % instructions,
+-3.6 % cycles (6 rounds, all lower): what the history costs at most.
+
+Hypothesis: the three values can be kept in registers, written straight from the load, if each instruction's value
+goes where the oldest of the three was: three copies of the loop body one after the other, and the names put right
+only where a stretch ends. With the instruction's address counted in memory (`++pc`) and the end of the stretch as
+a cell pointer, the body needs no address register at all. Expected: 9 instructions per DSP instruction for 14.
+
+Discarded on the way (instructions per frame, preset 5, same audio):
+- three locals shifted at every instruction: 100 054 -> 102 947 (+2.9 %): three moves per instruction and spills;
+- the three copies, with the stretch's instructions counted inside the shared code: 100 054 -> 101 467 (+1.4 %):
+  9 instructions per DSP instruction as planned, but 25 or so more per stretch, and stretches are short (a loop
+  pass is 3.8 instructions on average, a quarter of them one instruction).
+
+Kept: the three copies, with the counting left to the two places that know the length beforehand, and the loop
+end's own bookkeeping cut to one comparison and one subtraction per pass. Per DSP instruction in a stretch 9 host
+instructions around the call (14); per loop pass 17 for the loop's last instruction and 6 to 10 to close the pass.
+A loop that ends at the first program address is left to `run()`: its cell is the mark for "an interrupt line has
+changed".
+
+Against experiment 11 (`bench_ab.py --rounds 8 --reps 3 --seconds 3`, three builds in turn, two runs):
+
+| preset | instructions/frame | cycles/frame, two runs |
+|---|---|---|
+| p06 | 60 657 -> 59 141 (-2.5 %) | -1.5 %, -1.8 % |
+| p00 | 74 939 -> 73 585 (-1.8 %) | -1.2 %, -1.4 % |
+| p17 | 82 554 -> 80 958 (-1.9 %) | -1.9 %, -1.7 % |
+| p43 | 86 397 -> 84 543 (-2.2 %) | -2.2 %, -2.6 % |
+| p05 | 101 594 -> 99 394 (-2.2 %) | -1.6 %, -1.6 % |
+| switch | 85 978 -> 84 391 (-1.9 %) | -1.5 %, -1.7 % |
+| **all** | **81 228 -> 79 524 (-2.1 %)** | **-1.9 %** (19 972 -> 19 601), **-1.9 %** (20 016 -> 19 643) |
+
+By round: cheaper in all 16, by 1.9 % on average. Dearest 64 frames: -0.8 % to -2.8 % (preset switch +0.3 %, -1.9 %).
+
+Exactness, beyond the oracle (quick and full identical), as the oracle sees the history only in its last state:
+- a build that keeps the old array next to the registers and compares the two at the end of every run: no
+  difference in 281 million runs (the quick oracle's four sessions), and the same instruction counts;
+- the fast paths against the plain interpreter (a trace hook turns them off), same session in both: audio, events
+  (with the processor state every 8192 frames) and final state identical. Also with an interrupt line changed in
+  the middle of instructions, which the firmware never does: at every 97th and every 7th write to internal memory
+  (a masked line), and at every 61st (the host interrupt, which makes the firmware fail: identically). All ways out
+  of the loop are then taken: after one, two and three instructions, at an interrupt in a stretch (519 095 times),
+  at the loop's last instruction (1 755 572) and at its last pass (120 048).

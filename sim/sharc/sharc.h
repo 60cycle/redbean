@@ -232,12 +232,10 @@ private:
 	const leaf_arg *args_of(const pm_cell *cell) const { return notes_of(cell).a; }
 	const other_args *other_of(const pm_cell *cell) const { return &notes_of(cell).o; }
 
-	// For run_simple: the address where the straight code it is in ends, or RUN_IRQ once an interrupt line has
-	// changed, which ends the run after the instruction that did it.
-	uint32_t m_run_end = 0;
-	static constexpr uint32_t RUN_IRQ = 0;
+	// For run_simple: the cell where the straight code it is in ends, or the first cell of all once an interrupt line
+	// has changed (RUN_IRQ there), which ends the run after the instruction that did it: no cell is before that one.
+	pm_cell *m_run_stop = pmem;
 	static constexpr uint32_t RUN_MAX = 256;	// the most instructions in one run
-	uint32_t m_run_astat[3 + RUN_MAX];			// ASTAT as it was before each instruction of a run, after the three before it
 
 
 	union SHARC_REG
@@ -386,7 +384,7 @@ private:
 	ATTR_FORCE_INLINE void compute_any(uint32_t opcode);
 	ATTR_FORCE_INLINE void compute_fast(uint32_t opcode);	// the float multiply/add forms inline, the rest in COMPUTE
 	void check_interrupts();
-	void irq_changed() { m_run_end = RUN_IRQ; }	// for everything that changes irq_pending while instructions execute
+	void irq_changed() { m_run_stop = pmem; }	// for everything that changes irq_pending while instructions execute
 	void PUSH_PC();
 	uint32_t POP_PC();
 	uint32_t TOP_PC();
