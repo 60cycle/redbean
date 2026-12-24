@@ -3,6 +3,9 @@
 Goal: **30 % less CPU per frame** with bit-identical output; after that the worst-case block time, the boot time and
 the memory. Every number here was measured; an idea without a number is a hypothesis. Read this first when resuming.
 
+**Where it stands (24 December 2026):** the goal is met, -31.5 % cycles per frame against the baseline, and the
+profile is flat. The numbers are in *Result* at the end.
+
 Rules: exact emulation, no approximations; no allocation, locks or I/O per frame; GCC, Clang and MSVC, x86-64 and
 ARM64; the MAME notices in `sim/sharc/` stay; the plugin test host is not run (it rewrites the real `flash.bin`).
 
@@ -10,10 +13,11 @@ ARM64; the MAME notices in `sim/sharc/` stay; the plugin test host is not run (i
 
 Tool: `sim/podxt_bench.cpp` (the oracle, the benchmark, the DSP histogram) and `tools/bench_ab.py` (two builds
 compared, interleaved). Build with the plugin's Release flags (`plugin/build/CMakeFiles/Redbean.dir/flags.make`:
-`-O3 -DNDEBUG -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -flto`, sim files with `-O3 -w`), from `sim/`:
+`-O3 -DNDEBUG -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -flto`, sim files with `-O3 -w` and, since
+experiment 16, `-falign-functions=64`; the numbers of experiments 1 to 15 are without it), from `sim/`:
 
     g++ -O3 -DNDEBUG -std=gnu++20 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -pthread -flto=auto -w \
-      -I. -Isharc podxt_bench.cpp podmachine.cpp poddsp.cpp mcs51.cpp \
+      -falign-functions=64 -I. -Isharc podxt_bench.cpp podmachine.cpp poddsp.cpp mcs51.cpp \
       sharc/sharc_core.cpp sharc/sharcops_table.cpp sharc/sharc_dasm.cpp -o /tmp/bench_new
 
     /tmp/bench_new oracle quick          # 4 lines of hashes, 20 s; "full" = all 128 presets, 45 s
@@ -865,3 +869,144 @@ Learned: the worst case was not in the interpreter at all but in what the emulat
 nothing to do, and it took a measurement over time to see it: neither the profile by function nor the mean per
 frame shows a plateau. And a second time (after 14) a cost of 1 % turned out to be the layout of one build: before
 believing a difference of that size between two sources, build both a second way.
+
+### 16. Build flags again: the emulator's functions on cache lines (kept: -2.0 % cycles)
+
+Not predicted: found in experiment 15's layout check, where both sources were cheaper built with
+`-falign-functions=64` than with the default of 16. A guess at why, after the fact: most of the emulator's
+functions are instruction handlers reached through a pointer, a few hundred bytes long; one that starts on a cache
+line has its entry in one line, and where a function lies no longer depends on the sizes of those before it. What
+counts is the measurement, on four sources (`all` cycles per frame, 64 against 16; each cell one run of 8 rounds):
+
+| source | by round (mean; lower in) | by lowest values |
+|---|---|---|
+| baseline | -0.58 % (8 of 8) | -0.49 % |
+| experiment 14 | -1.88 % (8 of 8), -1.16 % (8 of 8) | -1.11 %, -1.00 % |
+| experiment 15, second form | -1.50 % (7 of 8) | -1.81 % |
+| experiment 15 as committed | -1.88 % (7 of 8), -1.98 % (8 of 8) | -2.09 %, -2.00 % |
+
+Aligned to 32: +0.46 % on experiment 14's source (lower in 2 of 8), -0.83 % on experiment 15's (7 of 8): nothing
+that holds. Not tried: more than 64, or aligning loops and jump targets, which puts padding where it executes.
+
+The instruction counts are the same to the digit (the padding lies between functions). The bench binary grows by
+16 KB (847 296 -> 863 680 bytes).
+
+Kept: `-falign-functions=64` in the options of the emulator's six sources in `plugin/CMakeLists.txt`, for every
+compiler but MSVC, which has no such option (there the functions stay where the linker puts them). Checked in the
+plugin's standalone target as linked with LTO by GCC 15.2: 609 of the emulator's 617 functions start on a 64-byte
+boundary, the hot ones all (the other eight: destructors, the disassembler, cold ones); JUCE's own functions are
+left alone (a quarter of them on such a boundary, as by chance). GCC 11.3 and Clang 16 for x86-64 and GCC 12.2 and
+Clang 16 for ARM64 honour the flag too (619 of 621, 729 of 729, 619 of 620, 730 of 730 functions), with the oracle
+unchanged.
+
+Not measured: what it does on ARM64, or on another x86-64 processor than this Zen 4. It cannot add instructions.
+
+## Result (GCC 15.2, x86-64, Ryzen 7 7700X)
+
+Baseline against the final build, both with the current bench tool, interleaved (`bench_ab.py --rounds 8 --reps 3
+--seconds 3`, lowest values). The baseline is commit 7b898b3's `sim/` with the flags of its time, the final build
+has the plugin's flags as they are now.
+
+| row | instructions/frame | cycles/frame | ns/frame |
+|---|---|---|---|
+| p06 | 89 440 -> 58 198 (-34.9 %) | 20 028 -> 14 223 (-29.0 %) | 4 091 -> 2 918 (-28.7 %) |
+| p00 | 109 434 -> 66 095 (-39.6 %) | 23 863 -> 15 867 (-33.5 %) | 4 888 -> 3 267 (-33.2 %) |
+| p17 | 120 278 -> 73 313 (-39.0 %) | 26 403 -> 17 835 (-32.5 %) | 5 359 -> 3 639 (-32.1 %) |
+| p43 | 126 626 -> 76 816 (-39.3 %) | 28 046 -> 19 139 (-31.8 %) | 5 720 -> 3 906 (-31.7 %) |
+| p05 | 146 758 -> 91 393 (-37.7 %) | 32 178 -> 22 356 (-30.5 %) | 6 562 -> 4 582 (-30.2 %) |
+| **all** | **118 507 -> 73 163 (-38.3 %)** | **26 139 -> 17 901 (-31.5 %)** | **5 340 -> 3 662 (-31.4 %)** |
+| switch | 126 327 -> 73 411 (-41.9 %) | 27 885 -> 18 179 (-34.8 %) | 5 701 -> 3 739 (-34.4 %) |
+| save | 194 259 -> 57 917 (-70.2 %) | 40 221 -> 13 629 (-66.1 %) | 8 285 -> 2 810 (-66.1 %) |
+
+`all` by round: -31.4 -30.9 -32.3 -31.3 -30.8 -31.5 -31.7 -31.6 %, mean -31.4 %, cheaper in 8 of 8. The lightest
+preset stays below the goal (-29.0 %): it has no speaker filter, so experiment 14 gave it nothing. Without the
+alignment flag the same source is at -30.1 % (by round -29.4 to -30.5 %, mean -30.0 %): its default layout is the
+unlucky one of experiment 15. Before that experiment, two runs with the tool of the time: -31.0 % and -31.0 %.
+
+Worst-case block, cycles:
+
+| row | dearest 64 frames | dearest 512 frames |
+|---|---|---|
+| p06 | 1 353 825 -> 1 029 458 (-24.0 %) | 10 436 205 -> 7 533 174 (-27.8 %) |
+| p00 | 1 595 277 -> 1 143 693 (-28.3 %) | 12 377 048 -> 8 413 931 (-32.0 %) |
+| p17 | 1 757 855 -> 1 268 343 (-27.8 %) | 13 693 137 -> 9 413 384 (-31.3 %) |
+| p43 | 1 865 763 -> 1 349 099 (-27.7 %) | 14 616 982 -> 10 148 947 (-30.6 %) |
+| p05 | 2 145 868 -> 1 556 868 (-27.4 %) | 16 723 866 -> 11 745 750 (-29.8 %) |
+| switch | 3 168 805 -> 2 128 283 (-32.8 %) | 22 665 575 -> 12 530 081 (-44.7 %) |
+| save | 2 738 039 -> 986 966 (-64.0 %) | 21 703 584 -> 7 358 570 (-66.1 %) |
+
+In time: the dearest 64 frames (1638 µs of audio) of any row took 649 µs, a program change's; now 443 µs, still a
+program change's (-31.7 %). A save's went from 565 µs to 203 µs.
+
+Boot (`boot 7`, three runs each, in turn): the 3.2 s of frames the plugin runs before audio take 407 ms, lowest,
+where the baseline took 627 ms (-35 %); medians of the quietest run 413 ms against 641 ms. Loading: 0.25 ms as
+before.
+
+Memory: it grew. `sizeof(PodMachine)` 244 800 -> 382 064 bytes, 137 KB more in every instance: 16 bytes of operand
+notes beside each of the 8192 program words (experiment 3: 131 KB), the processor state, which was an allocation
+of its own before (13: 3 KB, not new memory), and a copy of it for experiment 15 (3 KB). The process's peak resident
+memory 11.3 -> 11.6 MB. Nothing is allocated, locked or written per frame: all of it lies inside the machine object.
+
+Profile of the final build (preset 5; preset 0 in brackets): `run_simple` 23.8 % (22.8 %) of the cycles, the leaf
+handlers together 41.9 % (38.2 %) with the largest at 5.6 %, the 8051 7.9 % (11.2 %), `fir_passes` 3.8 % (5.4 %),
+`PodDsp::frame` 4.0 % (3.8 %). Nothing stands out any more.
+
+Exactness of the final build: oracle quick and full identical to the baseline's; `diff`, `diff panel ftz` and
+`diff 97 29 1 poison` the same; `sim/podxt_wav.cpp` renders the same file as the baseline's build of it, byte for
+byte, and `sim/dsp_run.cpp` prints the same histogram.
+
+Other compilers (in a Debian 12 container; ARM64 built by cross compilers and run under `qemu-user`):
+
+| build | result |
+|---|---|
+| GCC 11.3, GCC 12.2, Clang 16, x86-64 | build; oracle (quick) identical to the reference |
+| GCC 12.2 and Clang 16 for ARM64 | build; baseline, experiment 14 and final give the same hashes as each other (two of the four sessions run: `tour default`, `panel ftz`) |
+| every source in `sim/` with Clang 16 (both targets) and GCC 11 | compiles |
+| the plugin's standalone target, GCC 15.2 with LTO | builds and links (not run) |
+
+No fused multiply-add in any of the DSP's functions on ARM64, with either compiler (the one such instruction in
+the emulator is in `PodMachine::frame`, the tap light's average, in the baseline too).
+
+Found on the way, there before this work and left alone: on ARM64 the oracle's audio differs from x86-64's
+(`tour default`: audio `1772a096bc0e8e78`, events and state as on x86-64; `panel ftz`: all three differ), the same
+for the baseline and the final build and for both compilers. The cause is MAME's `FIX` (float to integer,
+`sim/sharc/compute.hxx`): for a value out of the integer's range the C++ conversion is undefined, x86-64 returns
+0x80000000 and ARM64 saturates. Shown on x86-64: with a saturating conversion in those six places the build gives
+ARM64's hashes exactly. So the firmware does convert values out of range in these sessions (probably where the
+bench's full-scale plucks clip: not looked at), and the two platforms emulate that differently. Which is right is
+in the ADSP-21065L manual, not looked up here; changing it changes the output, which this work must not do.
+
+Not verified:
+- MSVC: nothing was compiled with it here (no Windows at hand; the repository's CI builds it on a push);
+- ARM64 on real hardware, and macOS with Apple's Clang: only the cross builds under emulation, and no timing at
+  all on ARM64;
+- the plugin in a host: its test host is not to be run; only the build of the standalone target was checked;
+- the cost on other x86-64 processors.
+
+Kept, in order (cycles per frame of `all` unless said; each against the build before it):
+
+| | change | gain |
+|---|---|---|
+| 2 | the DSP's dispatch loop | -3.4 % |
+| 3 | operands decoded once | -4.1 % |
+| 4 | compute operations resolved at decode | -3.3 % |
+| 5 | external RAM and 16-bit reads in the leaf handlers | -3.7 % |
+| 7 | leaner leaf handlers | -2.4 to -3.0 % |
+| 8 | the 8051's work around every instruction | -4.8 to -5.4 % |
+| 9 | the dispatch loop's bookkeeping | -0.7 to -1.3 % |
+| 10 | index register writes | -1.9 to -2.8 % |
+| 11 | the other compute operations with a memory access | -2.0 % |
+| 12 | the flag history without stores | -1.9 % |
+| 13 | the processor state inside the device | -1.6 to -2.0 % |
+| 14 | the speaker filters' loops in one piece | -5.4 % |
+| 15 | the firmware's waits | a save -57 %, a program change -5 %; nothing on a preset |
+| 16 | functions on cache lines | -2.0 % |
+
+Not kept: PGO (-2.1 %, cannot be trained where the releases are built), `-O2` (-1.7 %, as likely layout), and the
+distribution's hardening turned off (-2.8 %: a decision about the build's security, the user's to take), all in 1;
+calls, returns and loop starts inside the runs (6: -2.1 % instructions, cycles unchanged); and the forms discarded
+inside 8, 11, 12, 14 and 15, each with its numbers there.
+
+Open, should more be wanted: the hardening (above); the 8051's run loop inside one call (estimated 0.3 to 0.6 %,
+not built); leaner handlers for three move forms (0.8 % at most, not built); the memory, if it matters (the operand
+notes are 131 of the 137 KB; what smaller notes would cost per frame is not measured).
