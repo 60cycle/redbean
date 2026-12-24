@@ -41,8 +41,9 @@ for r in range(rounds):
         runs[name].append(rows)
         print(f"round {r + 1} {name}: {float(rows['all'][1]):.0f} cycles/frame", file=sys.stderr, flush=True)
 
-presets = [p for p in runs[builds[0][0]][0]]
 ref = builds[0][0]
+# the rows that every build has (an older podxt_bench has no "save")
+presets = [p for p in runs[ref][0] if all(p in run for name, _ in builds for run in runs[name])]
 
 
 def stat(name, preset, col):
@@ -60,10 +61,14 @@ for name, _ in builds:
             ok = False
             print(f"AUDIO DIFFERS: {name} {p} {sorted(hashes)}")
 
-# columns of the csv after the name: 0 ins, 1 cycles, 2 ns, 3 median ns, 4 worst16 ns, 5 worst64 ns, 6 worst64 cycles
+# columns of the csv after the name: 0 ins, 1 cycles, 2 ns, 3 median ns, 4 worst16 ns, 5 worst64 ns, 6 worst64 cycles,
+# 7 audio hash, 8 the same every time, 9 worst512 cycles (not from an older podxt_bench)
 print(f"{rounds} rounds of {reps} x {seconds:g} s, cpu {cpu}. Lowest over the rounds (range over the rounds), change against {ref}")
 for title, col, unit, scale in (("instructions per frame", 0, "", 1), ("cycles per frame", 1, "", 1), ("ns per frame", 2, "", 1),
-                                ("dearest 64 frames, cycles", 6, "", 1), ("dearest 64 frames, us", 5, "", 1e-3)):
+                                ("dearest 64 frames, cycles", 6, "", 1), ("dearest 512 frames, cycles", 9, "", 1),
+                                ("dearest 64 frames, us", 5, "", 1e-3)):
+    if any(len(run[p]) <= col for name, _ in builds for run in runs[name] for p in presets if p != "all"):
+        continue
     print(f"\n{title}")
     print(f"{'':8}" + "".join(f"{name:>30}" for name, _ in builds))
     for p in presets:

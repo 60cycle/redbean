@@ -41,13 +41,18 @@ turns the DSP's predecoded paths off and leaves MAME's interpreter, instruction 
 state must hash the same. Two options make the fast paths take the ways out that the firmware by itself never takes:
 an interrupt line that changes at every Nth write to internal memory (`diff 97 29`; with line 8 the firmware fails,
 the same way in both runs), and `poison`: denormals, infinities and NaNs written into the speaker filters' memory,
-which a fast path has to leave to the interpreter (`diff 0 29 1 poison`).
+which a fast path has to leave to the interpreter (`diff 0 29 1 poison`). `diff panel` compares the oracle's panel
+session the same way (knobs, models, the tuner, a save to the flash).
 
 **Benchmark.** Five presets from light to heavy (6, 0, 17, 43, 5: picked from a survey of all 128) and `switch` (a
 program change every 0.25 s), plucked notes as input, 4 s each after 1.5 s to settle, flush-to-zero on as in the
 plugin. Per 16-frame chunk the user-mode cycles and instructions are read from the CPU's counters; the chunk's lowest
 count over 5 repetitions is taken as its undisturbed cost and the chunks are summed. `all` is the mean of the five
 presets. The dearest 64 consecutive frames are reported as the worst-case block (64 frames are 1638 µs of audio).
+
+Since experiment 15 there is also `save` (the seconds after SAVE has been pressed twice, while the firmware programs
+the flash word by word) and the dearest 512 consecutive frames (13 ms): the unit is busiest not while it plays but
+while it does something else as well, and some of that lasts longer than 64 frames.
 
 **Noise.** The machine is a desktop in use (Ryzen 7 7700X, load average about 5). Plain wall times of identical runs
 differ by 4.5 %. With `taskset`, the SMT sibling kept idle (`alone`: Linux core scheduling) and the per-chunk minimum:

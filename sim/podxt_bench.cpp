@@ -3,12 +3,15 @@
 // bit-identical, and the frames are timed. See re/PERF-LOG.md.
 //
 //   podxt_bench oracle [quick|full] [ftz|default]   hashes of the sessions (default: quick, both float modes)
-//   podxt_bench diff [every] [line] [seconds] [ftz] [poison]   the DSP's fast paths against its plain interpreter: a
-//                                                    session run both ways must hash the same. every > 0: an interrupt
-//                                                    line (default 29) changes at every Nth write to internal memory.
-//                                                    poison: denormals, infinities and NaNs appear in the speaker
-//                                                    filters' memory, which the fast paths leave to the interpreter
-//   podxt_bench bench [reps] [seconds] [ftz|default] [alone] [csv]   time per frame on the benchmark presets
+//   podxt_bench diff [every] [line] [seconds] [ftz] [poison|panel]   the DSP's fast paths against its plain
+//                                                    interpreter: a session run both ways must hash the same.
+//                                                    every > 0: an interrupt line (default 29) changes at every Nth
+//                                                    write to internal memory. poison: denormals, infinities and NaNs
+//                                                    appear in the speaker filters' memory, which the fast paths leave
+//                                                    to the interpreter. panel: the oracle's panel session (knobs,
+//                                                    models, tuner, a save) and not the three presets
+//   podxt_bench bench [reps] [seconds] [ftz|default] [alone] [csv]   time per frame on the benchmark presets, while
+//                                                    the program changes and while a tone is saved to the flash
 //   podxt_bench survey [ftz|default]                 cost of every preset
 //   podxt_bench hist <preset> [seconds]              where the DSP executes: instruction counts by address
 //   podxt_bench play <preset> [seconds]              one preset, for a profiler
@@ -537,7 +540,7 @@ int main(int argc, char** argv)
 		const int every = int(number(0, 0));
 		const int line = int(number(1, 29));
 		const double each = number(2, 1.0);
-		const bool ftz = has("ftz"), poison = has("poison");
+		const bool ftz = has("ftz"), poison = has("poison"), panel = has("panel");
 		struct Inject { adsp21062_device* cpu = nullptr; unsigned long every = 0, writes = 0, changes = 0; int line = 0; };
 		struct Result { uint64_t audio, events, state; unsigned long writes, changes; std::string fault; };
 		auto run1 = [&](bool _plain) -> Result
@@ -558,7 +561,9 @@ int main(int argc, char** argv)
 					if (++inj.writes % inj.every == 0) { ++inj.changes; inj.cpu->set_irq_line(inj.line, (inj.changes & 1) != 0); }
 				};
 			}
-			if (!poison)
+			if (panel)
+				sessionPanel(s);
+			else if (!poison)
 				sessionTour(s, std::vector<int>{5, 0, 17}, each);
 			else
 			{
@@ -605,7 +610,7 @@ int main(int argc, char** argv)
 		const bool csv = has("csv");	// for tools/bench_ab.py
 		// "alone": cleaner cycle counts, but the wall times then include waiting for the core
 		if (has("alone") && !keepCoreToItself()) printf("(core scheduling is not available: the other hardware thread of this core is not kept idle)\n");
-		std::vector<std::vector<Timing>> t(np + 1);	// per preset, and the last: switching between them
+		std::vector<std::vector<Timing>> t(np + 2);	// per preset, then switching between them, then a save
 		const Counters counters;
 		if (!csv && !counters.ok()) printf("(no performance counters: cycles and instructions read 0)\n");
 		for (int rep = 0; rep < reps; ++rep)
@@ -627,13 +632,19 @@ int main(int argc, char** argv)
 				sw.append(timeFrames(s, frames(0.25), counters));
 			}
 			t[np].push_back(sw);
+			// a save: SAVE, and SAVE again to confirm. The flash is then programmed word by word, which takes seconds.
+			s.press(0.0, PodMachine::Save);
+			s.runSeconds(1.0);
+			s.press(0.0, PodMachine::Save);
+			s.runSeconds(0.2);
+			t[np + 1].push_back(timeFrames(s, frames(seconds), counters));
 		}
 		// One line per preset. cyc and ns per frame are of the undisturbed run (each chunk at its fastest over the
 		// repetitions); "median" and "spread" are of the repetitions' plain wall times, to show the noise.
 		if (!csv)
-			printf("%-7s %9s %9s %9s %9s %7s %10s %10s %11s  %s\n", "preset", "ins/frame", "cyc/frame", "ns/frame", "median", "spread", "worst16 us", "worst64 us", "worst64 cyc", "audio");
+			printf("%-7s %9s %9s %9s %9s %7s %10s %10s %11s %12s  %s\n", "preset", "ins/frame", "cyc/frame", "ns/frame", "median", "spread", "worst16 us", "worst64 us", "worst64 cyc", "worst512 cyc", "audio");
 		double all[3] = {0, 0, 0};
-		for (size_t p = 0; p <= np; ++p)
+		for (size_t p = 0; p < t.size(); ++p)
 		{
 			const auto& reps_ = t[p];
 			const double fr = double(reps_[0].frames);
@@ -642,13 +653,14 @@ int main(int argc, char** argv)
 			for (const auto& r : reps_) { ns.push_back(double(r.ns) / fr); same = same && r.audioHash == reps_[0].audioHash; }
 			const double mn = *std::min_element(ns.begin(), ns.end()), mx = *std::max_element(ns.begin(), ns.end());
 			const auto bestNs = fastest(reps_, &Timing::chunkNs), bestCyc = fastest(reps_, &Timing::chunkCycles);
-			const char* name = p < np ? kBenchPresets[p].name : "switch";
+			const char* name = p < np ? kBenchPresets[p].name : p == np ? "switch" : "save";
 			const double ins = double(reps_[0].instr) / fr, cyc = sum(bestCyc) / fr, nsf = sum(bestNs) / fr;
 			if (csv)
-				printf("csv,%s,%.1f,%.1f,%.1f,%.1f,%.0f,%.0f,%.0f,%016" PRIx64 ",%d\n", name, ins, cyc, nsf, median(ns), worstWindow(bestNs, 1), worstWindow(bestNs, 4), worstWindow(bestCyc, 4), reps_[0].audioHash, int(same));
+				printf("csv,%s,%.1f,%.1f,%.1f,%.1f,%.0f,%.0f,%.0f,%016" PRIx64 ",%d,%.0f\n", name, ins, cyc, nsf, median(ns), worstWindow(bestNs, 1), worstWindow(bestNs, 4), worstWindow(bestCyc, 4), reps_[0].audioHash, int(same),
+					worstWindow(bestCyc, 32));
 			else
-				printf("%-7s %9.0f %9.0f %9.1f %9.1f %6.1f%% %10.1f %10.1f %11.0f  %016" PRIx64 "%s\n", name, ins, cyc, nsf, median(ns), 100.0 * (mx - mn) / mn,
-					worstWindow(bestNs, 1) / 1000.0, worstWindow(bestNs, 4) / 1000.0, worstWindow(bestCyc, 4), reps_[0].audioHash, same ? "" : "  NOT THE SAME EVERY TIME");
+				printf("%-7s %9.0f %9.0f %9.1f %9.1f %6.1f%% %10.1f %10.1f %11.0f %12.0f  %016" PRIx64 "%s\n", name, ins, cyc, nsf, median(ns), 100.0 * (mx - mn) / mn,
+					worstWindow(bestNs, 1) / 1000.0, worstWindow(bestNs, 4) / 1000.0, worstWindow(bestCyc, 4), worstWindow(bestCyc, 32), reps_[0].audioHash, same ? "" : "  NOT THE SAME EVERY TIME");
 			if (p < np) { all[0] += ins / double(np); all[1] += cyc / double(np); all[2] += nsf / double(np); }
 		}
 		if (csv) printf("csv,all,%.1f,%.1f,%.1f\n", all[0], all[1], all[2]);
