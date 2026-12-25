@@ -1,4 +1,5 @@
 #include "podmachine.h"
+#include "firmware.h"
 #include <algorithm>
 #include <cmath>
 
@@ -7,23 +8,22 @@ namespace
 	constexpr uint8_t TCON = 0x88;
 	constexpr int kMcuCyclesPerFrame = 141;		// 8051 machine cycles per audio frame
 	constexpr int kMidiFrames = 4;				// bytes from the USB chip, spaced so the 8051's handler keeps up
-	constexpr size_t kFlashSize = 0x100000;
-	constexpr size_t kMcuCode = 0x20008;		// 8051 program: 64 KB after an 8-byte header
-
-	uint32_t be32(const std::vector<uint8_t>& _b, size_t _o)
-	{
-		return uint32_t(_b[_o]) << 24 | uint32_t(_b[_o + 1]) << 16 | uint32_t(_b[_o + 2]) << 8 | _b[_o + 3];
-	}
 }
 
 bool PodMachine::load(const std::vector<uint8_t>& _flash)
 {
-	if (_flash.size() != kFlashSize || be32(_flash, 0x10000) != 0x5F10 || be32(_flash, 0x10004) != 0x10CD11D0)
+	m_bass = fw::isBass(_flash);
+	if (!m_bass && !fw::isPodxt(_flash))
 	{
-		m_error = "not a PODxt 3.01 flash image";
+		m_error = "not a PODxt 3.01 or Bass PODxt 1.04 flash image";
 		return false;
 	}
-	std::vector<uint8_t> code(_flash.begin() + kMcuCode, _flash.begin() + kMcuCode + 0x10000);
+	std::vector<uint8_t> code = fw::mcuCode(_flash);
+	if (code.empty())
+	{
+		m_error = "the Bass PODxt firmware key is missing (set BASS_KEY in .env)";
+		return false;
+	}
 	m_mcu = std::make_unique<mcs51::Cpu>(std::move(code));
 	if (!m_dsp.load(_flash))
 	{
@@ -183,11 +183,12 @@ void PodMachine::dspFrameByte(const uint8_t _b)
 
 bool PodMachine::saveEdits(const double _maxSeconds)
 {
-	// DM 0xC28F counts audio blocks since the last parameter change; the write starts when it reaches 0x4000 and the
-	// count goes on past it (after boot it holds 0x10001E84: nothing to write). Moved up to just short of 0x4000 while it
-	// is below, the write starts on the next block. The unit runs at least kSettle first so MIDI still queued for it
-	// (a knob that just moved) gets there.
-	static constexpr uint32_t kStill = 0xC28F, kWriteAt = 0x4000;
+	// DM 0xC28F (Bass PODxt: 0xC298) counts audio blocks since the last parameter change; the write starts when it
+	// reaches 0x4000 and the count goes on past it (after boot it holds 0x10001E84: nothing to write). Moved up to just
+	// short of 0x4000 while it is below, the write starts on the next block. The unit runs at least kSettle first so
+	// MIDI still queued for it (a knob that just moved) gets there.
+	const uint32_t kStill = m_bass ? 0xC298 : 0xC28F;
+	static constexpr uint32_t kWriteAt = 0x4000;
 	static constexpr uint64_t kSettle = static_cast<uint64_t>(0.1 * kRate), kQuiet = static_cast<uint64_t>(0.05 * kRate);
 	const uint64_t start = m_frames, end = start + static_cast<uint64_t>(_maxSeconds * kRate);
 	uint32_t serial = flashSerial();
@@ -207,5 +208,6 @@ bool PodMachine::saveEdits(const double _maxSeconds)
 int PodMachine::param(const int _cc)
 {
 	if (_cc < 0 || _cc > 127) return -1;
-	return static_cast<int>(m_dsp.cpu.dm_peek(0x1B9F8 + static_cast<uint32_t>(_cc)) & 0x7f);
+	const uint32_t base = m_bass ? 0x1B9F0 : 0x1B9F8;
+	return static_cast<int>(m_dsp.cpu.dm_peek(base + static_cast<uint32_t>(_cc)) & 0x7f);
 }

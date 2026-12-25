@@ -39,7 +39,7 @@
   #top .opt input { margin: 0; accent-color: #d9373f; cursor: pointer; }
   #face { position: absolute; left: 0; top: 34px; width: 100%; height: calc(100% - 34px); overflow: visible; }
 
-  #face text { font-family: Arial, "Liberation Sans", sans-serif; font-weight: bold; fill: #f4efe9; pointer-events: none; }
+  #face text { font-family: Arial, "Liberation Sans", sans-serif; font-weight: bold; fill: var(--ink, #f4efe9); pointer-events: none; }
   .knob, .enc { cursor: ns-resize; touch-action: none; }
   .btn, .soft { cursor: pointer; }
   .knob, .enc, .btn, .soft { outline: none; }
@@ -50,6 +50,8 @@
   /* lit, as the firmware lights the button's LED: an amber rim and a yellow legend on the dark cap */
   .btn.lit .cap > rect { stroke: #f2a92b; stroke-width: 1.1; }
   #face .btn.lit text { fill: #ffc845; }
+  /* Bass PODxt's effect buttons have orange-red legends */
+  body.bass #face .btn.effect:not(.lit):not(.blink) text { fill: #d4512f; }
   /* TAP flashes for about 50 ms a beat, as long as a frame or two: it fades out like an LED, so each flash shows alike */
   .btn[data-id=tap] .cap > rect { transition: stroke .15s ease-out; }
   #face .btn[data-id=tap] text { transition: fill .15s ease-out; }
@@ -377,7 +379,7 @@
   <!-- the body: a flat shadow under it, the paint, then its shading, built by drawCase() -->
   <use href="#bodyPath" fill="#0c0c0e" transform="translate(0 8)"/>
   <g id="back"></g>
-  <use href="#bodyPath" fill="#7a0f1e"/>
+  <use id="paint" href="#bodyPath" fill="#7a0f1e"/>
   <g id="case" clip-path="url(#bodyClip)"></g>
   <!-- the black control panel, with a lit lip along its top -->
   <use href="#panelPath" fill="#2c2c31"/>
@@ -393,7 +395,7 @@
   <rect id="lcdGlow" x="261.5" y="209.5" width="133" height="39" rx="1" fill="#ffd45e" fill-opacity=".12" stroke="#ffd27a" stroke-width=".8"/>
   <g id="controls"></g>
 </svg>
-<div id="drop">Drop the PODxt firmware (.xtf) or a tone (.l6t, .syx)</div>
+<div id="drop">Drop the PODxt or Bass PODxt firmware (.xtf) or a tone (.l6t, .syx)</div>
 <div id="note"></div>
 
 <script>
@@ -435,10 +437,41 @@ const EDGE = [		// printed jack labels along the rim: text, the point of the rim
   ["MIDI OUT", 430, 42], ["MIDI IN", 494, 64], ["PHONES", 106, 335, 20], ["INPUT", 549, 335, 20],
 ];
 const POWER = [612, 140];	// the power jack, on the right shoulder past MIDI IN, unlabelled
-const C = {		// the palette
-  ink: "#f4efe9", redShadow: "#4e0713", black: "#050506", skirt: "#18181b", face: "#232328", fin: "#2e2e34",
+const C = {		// the palette shared by both faces
+  ink: "#f4efe9", knobShadow: "#4e0713", black: "#050506", skirt: "#18181b", face: "#232328", fin: "#2e2e34",
   cap: "#2a2a30", capEdge: "#43434b",
 };
+// PODxt 3.01 (red) and Bass PODxt 1.04 (black, with its own knob and button legends)
+const FACES = {
+  podxt: {
+    paint: "#7a0f1e", top: "#a1172a", rim: "#c13b4c", edge: "#5a0915",
+    roll: "#b0283b", roll2: "#bc3c4e", pale: "#d36b7b", core: "#fde9e9",
+    ink: "#f4efe9", knobShadow: "#4e0713",
+    knobLabels: { drive: "DRIVE", bass: "BASS", mid: "MIDDLE", treble: "TREBLE", presence: "PRESENCE", chanvol: "CHAN VOL", output: "OUTPUT", reverb: "REVERB" },
+    encoderLabels: {
+      select: { label: "SELECT", sub: "PAGE" },
+      tweak: { label: "EFFECT", label2: "TWEAK", sub: "VALUE" },
+    },
+    buttonLabels: {},
+    buttonTint: [],
+    brand: false,
+  },
+  bass: {
+    paint: "#191a1c", top: "#383a3e", rim: "#96999d", edge: "#0a0b0c",
+    roll: "#55585d", roll2: "#6f7378", pale: "#a4a8ad", core: "#e6e8ea",
+    ink: "#e9eaec", knobShadow: "#070809",
+    knobLabels: { drive: "DRIVE", bass: "BASS", mid: "LO MID", treble: "HI MID", presence: "TREBLE", chanvol: "CHAN VOL", output: "OUTPUT", reverb: "COMPRESS" },
+    encoderLabels: {
+      select: { label: "SELECT", sub: "" },
+      tweak: { label: "EFFECT", label2: "TWEAK", sub: "" },
+    },
+    buttonLabels: { tune: { label: "TUNER", sub: null } },
+    buttonTint: ["comp", "stomp", "mod", "delay"],
+    brand: true,
+  },
+};
+let faceKind = "podxt";
+const FACE = () => FACES[faceKind];
 
 // ---------------------------------------------------------------- state
 const S = {
@@ -523,7 +556,8 @@ function knobAngle(v) { return KNOB_MIN + (KNOB_MAX - KNOB_MIN) * v / 127; }
 // at the top than at the bottom), in the lighter tone. Rims are strokes of the outline clipped to the body: shifted down only their top part falls inside, shifted
 // up only their bottom part. Reflections are lens-shaped patches along the outline where the light catches the top, shoulders and sides.
 function drawCase() {
-  const g = $("#case"), { at } = outline;
+  const g = $("#case"), { at } = outline, f = FACE();
+  while (g.firstChild) g.removeChild(g.firstChild);
   const line = (stroke, width, opacity, transform = "", extra = {}) =>
     svg("use", { href: "#bodyPath", fill: "none", stroke, "stroke-width": width, opacity, transform, ...extra }, g);
   // a bright reflection: a lens-shaped patch along the outline, centred on its point nearest (x, y), inset from the
@@ -541,17 +575,16 @@ function drawCase() {
     svg("path", { d: `M${a.join("L")}L${b.reverse().join("L")}Z`, fill }, g);
   };
   // two tones: the rolled-over edge, and the top as the body a little smaller, a touch higher; then the rims and glints
-  svg("use", { href: "#bodyPath", fill: "#a1172a", transform: "translate(327 224) scale(.875 .9) translate(-327 -215)" }, g);
+  svg("use", { href: "#bodyPath", fill: f.top, transform: "translate(327 224) scale(.875 .9) translate(-327 -215)" }, g);
   // the bright top rim, then the dark edge over it: both lie across the outline at the steep sides, where only the dark
   // one should show, to the very edge
-  line("#c13b4c", 5, 1, "translate(0 2.5)");			// the bright top rim
-  line("#5a0915", 9, 1, "translate(0 -4)");			// the dark bottom edge
+  line(f.rim, 5, 1, "translate(0 2.5)");			// the bright top rim
+  line(f.edge, 9, 1, "translate(0 -4)");			// the dark bottom edge
   // bright reflections: a broad window across the top, then the shoulders and the sides, a pale body with a white core
-  const pale = "#d36b7b", core = "#fde9e9";
-  lens(327, 19, 380, 27, 14, "#b0283b");		// the top rolls over toward the light, wide, fading into the sides
-  lens(327, 19, 150, 8, 12, "#bc3c4e");
-  for (const x of [150, 504]) { lens(x, 85, 62, 10, 22, pale); lens(x, 85, 40, 4, 22, core); }	// in from the jack labels
-  for (const x of [40, 614]) { lens(x, 250, 90, 14, 17, pale); lens(x, 250, 60, 5, 17, core); }
+  lens(327, 19, 380, 27, 14, f.roll);		// the top rolls over toward the light, wide, fading into the sides
+  lens(327, 19, 150, 8, 12, f.roll2);
+  for (const x of [150, 504]) { lens(x, 85, 62, 10, 22, f.pale); lens(x, 85, 40, 4, 22, f.core); }	// in from the jack labels
+  for (const x of [40, 614]) { lens(x, 250, 90, 14, 17, f.pale); lens(x, 250, 60, 5, 17, f.core); }
 }
 
 function buildKnobs() {
@@ -561,11 +594,12 @@ function buildKnobs() {
       const a = (KNOB_MIN + (KNOB_MAX - KNOB_MIN) * i / 10) * Math.PI / 180;
       svg("circle", { cx: k.x + Math.sin(a) * 26, cy: k.y - Math.cos(a) * 26, r: i === 5 ? 0.95 : 0.7, fill: C.ink });
     }
+    const label = FACE().knobLabels[k.id] || k.label;
     text("0", k.x - 16, k.y + 25, 5.6); text("10", k.x + 17.5, k.y + 25, 5.6);
-    text(k.label, k.x, k.y + 36, 8.6);
+    text(label, k.x, k.y + 36, 8.6);
     const g = svg("g", { class: "knob", transform: `translate(${k.x} ${k.y})` });
-    focusable(g, "slider", k.label); g.setAttribute("aria-valuemin", 0); g.setAttribute("aria-valuemax", 127);
-    svg("circle", { cx: 1.5, cy: 3, r: 20, fill: C.redShadow }, g);
+    focusable(g, "slider", label); g.setAttribute("aria-valuemin", 0); g.setAttribute("aria-valuemax", 127);
+    svg("circle", { cx: 1.5, cy: 3, r: 20, fill: C.knobShadow }, g);
     svg("circle", { r: 20, fill: C.skirt }, g);
     svg("circle", { r: 15.5, fill: C.face }, g);
     k.ptr = svg("g", {}, g);
@@ -608,17 +642,20 @@ function setKnob(id, v, fromUi) {
 
 // endless: one detent per 10 px of drag (or wheel notch, or arrow key)
 function buildEncoders() {
-  for (const n of ENCODERS) {
+  for (const base of ENCODERS) {
+    const e = FACE().encoderLabels[base.id] || {};
+    const n = { ...base, label: e.label ?? base.label, label2: e.label2 ?? base.label2, sub: e.sub ?? base.sub };
     if (n.big) text(n.label, n.x, n.y + 34, 8.6);
     else {
       text(n.label, n.lx, n.ly, 5.4, { "text-anchor": n.align });
       if (n.label2) text(n.label2, n.lx, n.ly + 6.2, 5.4, { "text-anchor": n.align });
-      text(n.sub, n.lx, n.ly + (n.label2 ? 12.2 : 6), 4.2, { "text-anchor": n.align, opacity: .75 });
+      if (n.sub) text(n.sub, n.lx, n.ly + (n.label2 ? 12.2 : 6), 4.2, { "text-anchor": n.align, opacity: .75 });
     }
     const g = svg("g", { class: "enc", transform: `translate(${n.x} ${n.y})` });
     focusable(g, "spinbutton", n.label);
     const r = n.r;
     drawFluted(n, g);
+    n.grip.setAttribute("transform", `rotate(${S.angles[n.id]})`);
     svg("circle", { r: r + 6, class: "focus" }, g);
     let y0 = 0, acc = 0;
     const turn = (d) => { if (!d) return; S.angles[n.id] += d * 15; n.grip.setAttribute("transform", `rotate(${S.angles[n.id]})`); bridge.send("encoder", { id: n.id, delta: d }); demo?.encoder(n.id, d); };
@@ -658,7 +695,7 @@ function drawFluted(n, g) {
     return `M${p.join("L")}Z`;
   };
   g = svg("g", { transform: `scale(${n.r / R})` }, g);
-  if (n.big) svg("circle", { cx: 1.5, cy: 3, r: R + 3.5, fill: C.redShadow }, g);	// the small ones sit on the black panel
+  if (n.big) svg("circle", { cx: 1.5, cy: 3, r: R + 3.5, fill: C.knobShadow }, g);	// the small ones sit on the black panel
   svg("circle", { r: R + 3.5, fill: C.black }, g);
   n.grip = svg("g", {}, g);
   svg("path", { d: flower(R, 5), fill: "#1b1b1f" }, n.grip);
@@ -676,8 +713,10 @@ function pressable(e, id) {
 }
 const buttonEls = {};	// id -> the button's group, for its LED
 const EFFECT_BUTTONS = ["comp", "stomp", "mod", "delay", "cab"];	// their LED says the effect is on
+let lastLeds = null;
 // light the buttons the firmware lights; leds: { id: "on" | "off" | "blink" }, any subset
 function setLeds(leds) {
+  lastLeds = leds;
   for (const [id, state] of Object.entries(leds)) {
     const g = buttonEls[id]; if (!g) continue;
     const on = state === "on";
@@ -688,8 +727,11 @@ function setLeds(leds) {
 }
 function ledsOff() { setLeds(Object.fromEntries(Object.keys(buttonEls).map((id) => [id, "off"]))); }
 function buildButtons() {
-  for (const b of BUTTONS) {
-    const g = svg("g", { class: "btn", transform: `translate(${b.x} ${b.y}) rotate(${b.rot})` });
+  const f = FACE();
+  for (const base of BUTTONS) {
+    const b = { ...base, ...(f.buttonLabels[base.id] || {}) };
+    const effect = f.buttonTint.includes(b.id);
+    const g = svg("g", { class: "btn" + (effect ? " effect" : ""), transform: `translate(${b.x} ${b.y}) rotate(${b.rot})` });
     focusable(g, "button", b.label + (b.sub || b.sub2 || ""));
     buttonEls[b.id] = g; g.setAttribute("data-id", b.id);
     svg("rect", { x: -16.5, y: -8.5, width: 33, height: 19, rx: 9, fill: C.black }, g);	// its side, below the cap
@@ -702,6 +744,11 @@ function buildButtons() {
     pressable(g, b.id);
   }
   text("DOUBLE PRESS  -  TO EDIT EFFECTS", 327, 192.5, 4.2, { opacity: .75 });
+  if (f.brand) {
+    text("BASS PODxt", 327, 136.5, 7.4, { "letter-spacing": .35 });
+    text("ULTIMATE TONE FOR BASS", 327, 143, 2.7, { opacity: .8, "letter-spacing": .45 });
+    text("LINE 6", 327, 334, 9.5, { "font-style": "italic", "letter-spacing": .6 });
+  }
   SOFT.forEach((x, i) => {
     svg("path", { d: `M${x - 3},260 L${x + 3},260 L${x},256 Z`, fill: C.ink });
     const g = svg("g", { class: "soft", transform: `translate(${x} 281)` });
@@ -732,6 +779,23 @@ function buildButtons() {
     text(t, cx, cy, 5.2, { transform: `rotate(${ang} ${cx} ${cy})`, opacity: .9, "letter-spacing": .35 });
   }
 }
+// switch the face between PODxt 3.01 (red) and Bass PODxt 1.04 (black with its own legends)
+function applyFace(kind) {
+  kind = kind === "bass" ? "bass" : "podxt";
+  if (kind === faceKind && controls.firstChild) return;
+  faceKind = kind;
+  const f = FACE();
+  C.ink = f.ink; C.knobShadow = f.knobShadow;
+  document.body.classList.toggle("bass", kind === "bass");
+  const paint = $("#paint"); if (paint) paint.setAttribute("fill", f.paint);
+  $("#face").style.setProperty("--ink", f.ink);
+  drawCase();
+  while (controls.firstChild) controls.removeChild(controls.firstChild);
+  for (const id in buttonEls) delete buttonEls[id];
+  buildKnobs(); buildEncoders(); buildButtons();
+  if (lastLeds) setLeds(lastLeds);
+}
+
 // a cable in a jack, seen from above, drawn behind the body: the plug's collar at the rim, its sleeve (chrome on the
 // guitar cable, gold on the headphones' adapter), the plug body, the strain relief and the cord hanging down
 function drawPlug(x, y, ox, oy, phones) {
@@ -836,7 +900,7 @@ function lcdFromControllers(bytes) {
 // to the host: knob {id, value 0..127}, gesture {id, begin}, encoder {id, delta}, button {id, down}, option {id, on},
 // addFirmware, firmwareData {name, data}, loadTone, toneData {name, data}, saveTone, openUpdate, skipUpdate
 // from the host: window.redbean.setLcd(base64 of 488 bytes), setLeds({id: "on" | "off" | "blink"}), setKnob(id, v), setStatus(text),
-// note(text), startDemo(), stopDemo(), askFirmware(), lcdMessage(text with \n), setOption(id, on),
+// setFace("podxt" | "bass"), note(text), startDemo(), stopDemo(), askFirmware(), lcdMessage(text with \n), setOption(id, on),
 // setUpdate(version of a newer release, or "" for none)
 const bridge = (() => {
   const j = window.__JUCE__;
@@ -847,7 +911,12 @@ window.redbean = {
   setLcd(b64) { stopAsk(); const s = atob(b64); const a = new Uint8Array(s.length); for (let i = 0; i < s.length; ++i) a[i] = s.charCodeAt(i); lcdFromControllers(a); },
   setLeds,
   setKnob(id, v) { setKnob(id, v, false); },
-  setStatus(text) { $("#status").textContent = text; },
+  setFace(kind) { applyFace(kind); },
+  setStatus(text) {
+    $("#status").textContent = text;
+    if (/^Bass (PODxt|firmware)/i.test(text)) applyFace("bass");
+    else if (/^(Firmware|PODxt) 3\.01/i.test(text)) applyFace("podxt");
+  },
   setOption(id, on) { const e = $("#" + id); if (e) e.checked = !!on; },
   setUpdate(version) { $("#update").hidden = !version; $("#updateOpen").textContent = version ? `Update: ${version}` : ""; },
   note: showNote,
@@ -913,7 +982,7 @@ function makeDemo() {
   const AMPS = Array.from({ length: 36 }, (_, i) => `Amp ${i + 1}`);
   const FX = ["Bypass", "Comp", "Chorus", "Flanger", "Phaser", "Tremolo", "Analog Delay", "Tape Echo", "Swell", "Octave Fuzz",
     "Auto Wah", "Rotary Drum", "Sweep Echo", "Ping Pong", "Bubble Echo", "Dimension"];
-  const KNOBNAME = { drive: "DRIVE", bass: "BASS", mid: "MIDDLE", treble: "TREBLE", presence: "PRESENCE", chanvol: "CHAN VOL", output: "OUTPUT", reverb: "REVERB" };
+  const KNOBNAME = Object.fromEntries(KNOBS.map((k) => [k.id, FACE().knobLabels[k.id] || k.label]));
   const D = { chan: 0, amp: 18, fx: 0, gate: false, eq: true, manual: false, dirty: false, popup: null, popupUntil: 0, tweak: 64,
     fxOn: { comp: false, stomp: true, mod: false, delay: true, cab: true } };
   const chanName = () => `${(D.chan >> 2) + 1}${"ABCD"[D.chan & 3]}`;
@@ -961,8 +1030,8 @@ function makeDemo() {
   };
 }
 
-drawCase(); buildKnobs(); buildEncoders(); buildButtons();
 const q = new URLSearchParams(location.search);
+applyFace(q.has("bass") ? "bass" : "podxt");
 if (!bridge.live) {
   $("#status").textContent = q.has("demo") ? "Preview (demo: no firmware running)" : "Preview: add ?demo to the address to try the controls";
   if (q.has("demo")) demo = makeDemo(); else startAsk();
