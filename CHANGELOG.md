@@ -3,6 +3,13 @@
 What changed for people who use Redbean, newest first. Each release has one section, `## <version> (<date>)`;
 its text becomes the release notes.
 
+## 0.3.2 (2026-12-25)
+
+- Redbean needs less of your processor: running the unit takes about 30 % less CPU time while you play. That leaves more room before a small buffer starts to click.
+- The busiest moments got cheaper too. A preset change costs about a third less at its peak, and saving a tone on the unit about two thirds less. Until now a save cost more than playing, for the few seconds it lasts.
+- The sound is unchanged: in the tests Redbean puts out the same samples as 0.3.1, bit for bit.
+- These figures were measured on Linux with an x86-64 processor. Windows and macOS have the same changes, but nothing was measured there.
+
 ## 0.3.1 (2026-12-21)
 
 - Without audio, for example with your audio interface unplugged, the display no longer asks for a firmware you have already installed. It now says *NO AUDIO, CHECK AUDIO SETTINGS*. Plug the interface back in, or choose another device in your DAW's audio settings (in the standalone app: *Options → Audio/MIDI Settings*).
